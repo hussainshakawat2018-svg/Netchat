@@ -467,3 +467,166 @@ class NetChatClientApp:
             self.loss_scale.configure(state=tk.DISABLED)
             self.drop_label_var.set("TCP Mode Packet Loss = 0% (Reliable)")
             self.loss_info_label.configure(fg="#1D4ED8")
+
+    def open_register_window(self) -> None:
+        if self.reg_window is not None and self.reg_window.winfo_exists():
+            self.reg_window.lift()
+            self.reg_window.focus_force()
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title("Create User Account")
+        win.geometry("400x310")
+        win.resizable(False, False)
+        win.configure(bg="#F8FAFC")
+        win.transient(self.root)
+        win.grab_set()
+        self.reg_window = win
+
+        ui_font = ("Segoe UI", 10)
+        bold_font = ("Segoe UI", 10, "bold")
+
+        tk.Label(
+            win,
+            text="Create New NetChat Account",
+            bg="#1E293B",
+            fg="white",
+            font=("Segoe UI", 11, "bold"),
+            pady=10,
+        ).pack(fill=tk.X)
+
+        form = tk.Frame(win, bg="#F8FAFC", padx=20, pady=14)
+        form.pack(fill=tk.BOTH, expand=True)
+
+        u_var = tk.StringVar()
+        p1_var = tk.StringVar()
+        p2_var = tk.StringVar()
+        show_var = tk.BooleanVar(value=False)
+        auto_login_var = tk.BooleanVar(value=True)
+        status_var = tk.StringVar(value="Username: 3-24 chars | Password: min 4 chars")
+        self.reg_status_var = status_var
+        self.reg_auto_login_var = auto_login_var
+
+        tk.Label(form, text="Username:", bg="#F8FAFC", font=bold_font).grid(row=0, column=0, sticky="w", pady=5)
+        u_entry = tk.Entry(form, textvariable=u_var, width=26, font=ui_font)
+        u_entry.grid(row=0, column=1, pady=5, padx=(8, 0))
+        u_entry.focus_set()
+
+        tk.Label(form, text="Password:", bg="#F8FAFC", font=bold_font).grid(row=1, column=0, sticky="w", pady=5)
+        p1_entry = tk.Entry(form, textvariable=p1_var, width=26, font=ui_font, show="*")
+        p1_entry.grid(row=1, column=1, pady=5, padx=(8, 0))
+
+        tk.Label(form, text="Confirm Password:", bg="#F8FAFC", font=bold_font).grid(row=2, column=0, sticky="w", pady=5)
+        p2_entry = tk.Entry(form, textvariable=p2_var, width=26, font=ui_font, show="*")
+        p2_entry.grid(row=2, column=1, pady=5, padx=(8, 0))
+
+        def toggle_pw() -> None:
+            ch = "" if show_var.get() else "*"
+            p1_entry.configure(show=ch)
+            p2_entry.configure(show=ch)
+
+        tk.Checkbutton(
+            form,
+            text="Show Passwords",
+            variable=show_var,
+            command=toggle_pw,
+            bg="#F8FAFC",
+            font=("Segoe UI", 9),
+        ).grid(row=3, column=1, sticky="w", padx=(8, 0), pady=(2, 0))
+
+        tk.Checkbutton(
+            form,
+            text="Auto-login after creating account",
+            variable=auto_login_var,
+            bg="#F8FAFC",
+            font=("Segoe UI", 9),
+        ).grid(row=4, column=1, sticky="w", padx=(8, 0), pady=(2, 8))
+
+        status_lbl = tk.Label(form, textvariable=status_var, bg="#F8FAFC", fg="#475569", font=("Segoe UI", 9), wraplength=350)
+        status_lbl.grid(row=5, column=0, columnspan=2, pady=(4, 10))
+
+        def submit_register() -> None:
+            uname = u_var.get().strip()
+            pwd1 = p1_var.get()
+            pwd2 = p2_var.get()
+            if not uname:
+                status_var.set("Please enter a username.")
+                status_lbl.configure(fg="#DC2626")
+                return
+            if len(pwd1) < 4:
+                status_var.set("Password must be at least 4 characters long.")
+                status_lbl.configure(fg="#DC2626")
+                return
+            if pwd1 != pwd2:
+                status_var.set("Passwords do not match.")
+                status_lbl.configure(fg="#DC2626")
+                return
+
+            host = self.host_var.get().strip() or "127.0.0.1"
+            try:
+                port = int(self.port_var.get().strip())
+            except ValueError:
+                status_var.set("Invalid TCP Port on main window.")
+                status_lbl.configure(fg="#DC2626")
+                return
+
+            status_var.set("Creating account on server...")
+            status_lbl.configure(fg="#2563EB")
+            self.reg_pending_creds = (uname, pwd1)
+            threading.Thread(
+                target=self._register_worker,
+                args=(host, port, uname, pwd1),
+                daemon=True,
+            ).start()
+
+        btn_row = tk.Frame(form, bg="#F8FAFC")
+        btn_row.grid(row=6, column=0, columnspan=2)
+
+        tk.Button(
+            btn_row,
+            text="Create Account",
+            command=submit_register,
+            bg="#0EA5E9",
+            fg="white",
+            font=bold_font,
+            relief=tk.FLAT,
+            padx=16,
+            pady=5,
+            cursor="hand2",
+        ).pack(side=tk.LEFT, padx=6)
+
+        tk.Button(
+            btn_row,
+            text="Cancel",
+            command=win.destroy,
+            bg="#CBD5E1",
+            fg="#0F172A",
+            font=ui_font,
+            relief=tk.FLAT,
+            padx=14,
+            pady=5,
+            cursor="hand2",
+        ).pack(side=tk.LEFT, padx=6)
+
+        p2_entry.bind("<Return>", lambda _e: submit_register())
+
+    def _register_worker(self, host: str, port: int, username: str, password: str) -> None:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.settimeout(4.0)
+                s.connect((host, port))
+                req = json.dumps({"type": "register", "user": username, "password": password}, ensure_ascii=False)
+                s.sendall((req + "\n").encode("utf-8"))
+                buf = b""
+                while b"\n" not in buf:
+                    chunk = s.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                line = buf.split(b"\n", 1)[0].decode("utf-8", errors="replace").strip()
+                res = json.loads(line) if line else {"ok": False, "message": "Empty response from server."}
+                self.ui_queue.put(("register_result", res))
+        except OSError as exc:
+            self.ui_queue.put(("register_result", {"ok": False, "message": f"Connection failed: {exc}"}))
+        except json.JSONDecodeError:
+            self.ui_queue.put(("register_result", {"ok": False, "message": "Invalid response from server."}))
