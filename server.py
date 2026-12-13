@@ -7,6 +7,7 @@ import secrets
 import socket
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,8 @@ class ChatServer:
 
         self.clients: dict[socket.socket, dict[str, Any]] = {}
         self.lock = threading.Lock()
+        self.log_history: deque[str] = deque(maxlen=200)
+        self.log_lock = threading.Lock()
         self.running = False
 
         self.tcp_sock: socket.socket | None = None
@@ -58,9 +61,10 @@ class ChatServer:
         self._tcp_thread.start()
         self._udp_thread.start()
 
-        print(f"[SERVER] Started on {self.host} | TCP:{self.tcp_port} | UDP:{self.udp_port}")
+        self._log(f"[SERVER] Started on {self.host} | TCP:{self.tcp_port} | UDP:{self.udp_port}")
 
     def stop(self) -> None:
+        self._log("[SERVER] Stopping...")
         self.running = False
         for sock in (self.tcp_sock, self.udp_sock):
             if sock is not None:
@@ -77,6 +81,26 @@ class ChatServer:
             except OSError:
                 pass
         print("[SERVER] Stopped.")
+
+    def _log(self, text: str) -> None:
+        entry = f"[{time.strftime('%H:%M:%S')}] {text}"
+        print(entry)
+        with self.log_lock:
+            self.log_history.append(entry)
+        if not self.running:
+            return
+        data = self._encode_line({"type": "server_log", "entry": entry})
+        with self.lock:
+            admin_socks = [
+                sock
+                for sock, info in self.clients.items()
+                if info.get("role") == "admin"
+            ]
+        for sock in admin_socks:
+            try:
+                sock.sendall(data)
+            except OSError:
+                pass
 
     def _encode_line(self, payload: dict[str, Any]) -> bytes:
         return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
@@ -189,8 +213,9 @@ class ChatServer:
                     mtype = msg.get("type")
 
                     if mtype == "register":
+                        req_user = str(msg.get("user", "")).strip()
                         ok, text = self.auth.register_user(
-                            str(msg.get("user", "")),
+                            req_user,
                             str(msg.get("password", "")),
                             role="user",
                         )
@@ -200,19 +225,24 @@ class ChatServer:
                                 "type": "register_result",
                                 "ok": ok,
                                 "message": text,
-                                "user": str(msg.get("user", "")).strip(),
+                                "user": req_user,
                             },
                         )
                         if ok:
+                            self._log(f"[REGISTER] Created account '{req_user}' from {addr[0]}")
                             self._push_accounts_to_staff()
+                        else:
+                            self._log(f"[REGISTER FAILED] '{req_user}' from {addr[0]}: {text}")
 
                     elif mtype == "login":
+                        req_user = str(msg.get("user", "")).strip()
                         ok, text, acct = self.auth.authenticate(
-                            str(msg.get("user", "")),
+                            req_user,
                             str(msg.get("password", "")),
                         )
                         if not ok or acct is None:
                             self._send_tcp(conn, {"type": "auth_error", "message": text})
+                            self._log(f"[AUTH FAILED] '{req_user}' from {addr[0]}: {text}")
                             continue
 
                         canonical_user = acct["username"]
@@ -237,11 +267,17 @@ class ChatServer:
                                 "type": "welcome",
                                 "user": canonical_user,
                                 "role": acct["role"],
+                                "created_at": acct.get("created_at", time.time()),
                                 "udp_token": udp_token,
                                 "server_time": time.time(),
                                 "udp_port": self.udp_port,
                             },
                         )
+                        if acct["role"] == "admin":
+                            with self.log_lock:
+                                history = list(self.log_history)
+                            self._send_tcp(conn, {"type": "server_log_history", "entries": history})
+
                         self._broadcast_tcp(self._presence_payload())
                         self._broadcast_tcp(
                             {
@@ -253,7 +289,7 @@ class ChatServer:
                             }
                         )
                         self._push_accounts_to_staff()
-                        print(f"[TCP LOGIN] {canonical_user} ({acct['role']}) from {addr}")
+                        self._log(f"[TCP LOGIN] {canonical_user} ({acct['role']}) from {addr}")
 
                     elif mtype == "chat":
                         with self.lock:
@@ -273,6 +309,7 @@ class ChatServer:
                                     "text": f"🔇 You are muted ({format_remaining(rem)} remaining) and cannot send messages.",
                                 },
                             )
+                            self._log(f"[TCP BLOCKED] Muted user {sender} attempted to send chat")
                             continue
 
                         self._broadcast_tcp(
@@ -287,6 +324,7 @@ class ChatServer:
                                 "ts": time.strftime("%H:%M:%S"),
                             }
                         )
+                        self._log(f"[TCP CHAT] {sender} seq={msg.get('seq')} enc={bool(msg.get('enc'))}")
 
                     elif mtype == "list_accounts":
                         with self.lock:
@@ -318,6 +356,7 @@ class ChatServer:
                         self._send_tcp(conn, {"type": "mod_result", "ok": ok, "message": result_msg})
 
                         if ok and updated is not None:
+                            self._log(f"[MODERATION] {result_msg}")
                             self._broadcast_tcp(
                                 {
                                     "type": "system",
@@ -347,6 +386,8 @@ class ChatServer:
                                 self._broadcast_tcp(self._presence_payload())
 
                             self._push_accounts_to_staff()
+                        else:
+                            self._log(f"[MOD DENIED] {actor} -> {action} on {target}: {result_msg}")
 
                     elif mtype == "leave":
                         return
@@ -367,7 +408,7 @@ class ChatServer:
             pass
 
         if removed_user is not None:
-            print(f"[TCP LEAVE] {removed_user}")
+            self._log(f"[TCP LEAVE] {removed_user}")
             if self.running:
                 self._broadcast_tcp(self._presence_payload())
                 self._broadcast_tcp(
@@ -411,6 +452,7 @@ class ChatServer:
                             matched = True
                             break
                 if matched:
+                    self._log(f"[UDP HELLO] Registered UDP endpoint {addr} for {canonical_user}")
                     ack = json.dumps({"type": "udp_ack", "user": canonical_user}, ensure_ascii=False).encode("utf-8")
                     try:
                         self.udp_sock.sendto(ack, addr)
@@ -440,6 +482,7 @@ class ChatServer:
 
                 is_muted, rem = self.auth.check_muted(sender_name)
                 if is_muted:
+                    self._log(f"[UDP BLOCKED] Muted user {sender_name} attempted to send datagram")
                     muted_pkt = json.dumps(
                         {
                             "type": "mod_notice",
@@ -460,7 +503,7 @@ class ChatServer:
 
                 if drop_rate > 0 and random.uniform(0, 100) < drop_rate:
                     seq = msg.get("seq")
-                    print(f"[UDP DROP] Simulated packet drop seq={seq} from {sender_name} ({drop_rate:.0f}%)")
+                    self._log(f"[UDP DROP] Simulated packet drop seq={seq} from {sender_name} ({drop_rate:.0f}%)")
                     notice = json.dumps(
                         {
                             "type": "udp_dropped",
@@ -494,6 +537,7 @@ class ChatServer:
                         self.udp_sock.sendto(out_packet, target_addr)
                     except OSError:
                         pass
+                self._log(f"[UDP CHAT] {sender_name} seq={msg.get('seq')} enc={bool(msg.get('enc'))}")
 
 
 def main() -> None:
