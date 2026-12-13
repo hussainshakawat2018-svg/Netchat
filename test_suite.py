@@ -151,18 +151,23 @@ def test_auth_moderation_and_protocols() -> None:
             assert bad_login["type"] == "auth_error"
 
             w_admin = c_admin.login("admin", "admin123")
+            admin_hist = c_admin.recv_tcp_until(lambda _a, m: m.get("type") == "server_log_history")
+            assert any(m.get("type") == "server_log_history" and len(m.get("entries", [])) > 0 for m in admin_hist)
+
             w_mod = c_mod.login("mod", "mod123")
             w_charlie = c_charlie.login("charlie", "pass123")
             w_dave = c_dave.login("dave", "dave123")
-            assert w_admin["role"] == "admin"
+            assert w_admin["role"] == "admin" and w_admin["created_at"] > 0
             assert w_mod["role"] == "user"
-            assert w_charlie["role"] == "user"
+            assert w_charlie["role"] == "user" and w_charlie["created_at"] > 0
             assert w_dave["role"] == "user"
 
-            c_admin.drain_tcp(0.2)
-            c_mod.drain_tcp(0.2)
-            c_charlie.drain_tcp(0.2)
-            c_dave.drain_tcp(0.2)
+            admin_after_logins = c_admin.drain_tcp(0.25)
+            assert any(m.get("type") == "server_log" and "[TCP LOGIN]" in m.get("entry", "") for m in admin_after_logins)
+            mod_msgs = c_mod.drain_tcp(0.2)
+            charlie_msgs = c_charlie.drain_tcp(0.2)
+            dave_msgs = c_dave.drain_tcp(0.2)
+            assert not any(m.get("type") in ("server_log", "server_log_history") for m in mod_msgs + charlie_msgs + dave_msgs)
 
             c_admin.send_tcp({"type": "mod_action", "action": "set_role", "target": "mod", "new_role": "moderator"})
             promote_mod = [m for m in c_admin.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
@@ -288,6 +293,7 @@ def test_auth_moderation_and_protocols() -> None:
                 lambda all_m, _m: sum(1 for x in all_m if x.get("type") == "chat" and x.get("proto") == "TCP") >= 15,
                 timeout=3.0,
             )
+            assert not any(m.get("type") in ("server_log", "server_log_history") for m in c_charlie_tcp)
             assert sum(1 for x in c_charlie_tcp if x.get("type") == "chat") == 15
 
             c_admin.send_udp({"type": "chat", "user": "admin", "token": c_admin.udp_token, "enc": False, "body": "UDP zero loss", "seq": 100, "drop_rate": 0})

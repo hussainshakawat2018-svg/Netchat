@@ -13,13 +13,13 @@ Built purely with the **Python 3 Standard Library (`socket`, `threading`, `tkint
    - Messages are encrypted before leaving the client using **SHA-256 CTR Keystream + HMAC-SHA256** (`ENC$<base64>`) and decrypted on the receiver using the shared **Secret Key** (default `netlab2026`).
    - If two clients use different Secret Keys, decryption fails with an authentication error.
    - The bottom **Wire / Packet Inspector** shows the raw payload actually transmitted on the wire (matching Wireshark): ciphertext `ENC$...` when Encryption is ON, and readable plaintext when Encryption is OFF.
-3. **Online / Offline Status + Live Uptime Timer:**
-   - The **👥 Online Users** sidebar lists every connected user with their role badge, mute status, and live online duration (`01m 25s`), updating every second.
-   - Join, leave, and moderation events broadcast real-time system announcements in the chat feed.
-4. **Dedicated Login Window & Separate Account Creation Window:**
-   - Launching the client opens a **Login Window** for both Users and Admin (`Main Chat Window` opens only after authentication).
+3. **Role-Specific Views After Login (User vs. Admin):**
+   - **User View**: Clean **Chat Window** + **👤 My Profile** card (Username, Role, Active/Muted status, Member Since date, Live Session Online duration) + **👥 Online Users** list (plus `🛡️ Moderator Panel` if promoted). Server logs, Wire Inspector, and TCP/UDP test controls are hidden.
+   - **Admin View**: Full **Admin Dashboard** showing **📜 Live Server Log (Admin Only)** streamed from the server, **🔍 Wire / Packet Inspector**, **TCP vs UDP Mode + Packet Loss Simulation + Burst Test**, **Encryption ON/OFF + Key**, **👥 Online Users** with quick role buttons, **🛡️ Admin Panel**, and **➕ New Client** to launch another client window on demand.
+4. **Single-Window Login & Separate Account Creation Window:**
+   - Launching the client opens a single **Login Window** shared by Users and Admin.
    - Only the default **Admin** account exists initially (`admin` / `admin123`)—no pre-created users exist.
-   - Users without an account click **Create New Account** on the Login Window to open a separate **Create User Account** window, register with username and password (stored securely in `users_db.json` using PBKDF2-HMAC-SHA256 salted hashes), and return to the Login Window to sign in.
+   - Clicking **Create New Account** opens a separate **Create User Account** window to register with username and password (stored securely in `users_db.json` using PBKDF2-HMAC-SHA256 salted hashes), then returns to the Login view to sign in.
 5. **Admin Panel & Moderator Role (RBAC):**
    - **Admin (`🛡️ Admin Panel`)**: Can **Ban / Unban**, **Mute / Unmute**, **Suspend / Unsuspend** (with selectable duration), and **Give / Remove the Moderator Role** for any chosen user:
      - In **Admin Panel**, pick any user from the **Choose User** dropdown or click a row in the table and click **⭐ Give Moderator Role** (or **👤 Remove Moderator Role**).
@@ -37,7 +37,7 @@ Double-click `start_demo.bat` or run:
 ```powershell
 python run_demo.py
 ```
-This automatically starts `server.py` and opens two Login Windows: sign in as `admin` (`admin123`) in one window, and click **Create New Account** in the second window to create a new user account, sign in, and test granting the Moderator role live.
+This automatically starts `server.py` (if not already running) and opens a single Login Window. Sign in as `admin` (`admin123`) to access the Admin Dashboard (or click **➕ New Client** inside the Admin toolbar to open a second window for multi-user chat testing), or click **Create New Account** to register a new user.
 
 ### Across Two Computers on a LAN
 1. **On the server PC:**
