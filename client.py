@@ -39,8 +39,8 @@ class NetChatClientApp:
         root: tk.Tk,
         default_host: str = "127.0.0.1",
         default_port: int = 5000,
-        default_user: str = "alice",
-        default_password: str = "alice123",
+        default_user: str = "",
+        default_password: str = "",
         default_key: str = "netlab2026",
         autoconnect: bool = False,
     ) -> None:
@@ -51,6 +51,7 @@ class NetChatClientApp:
         self.root.configure(bg="#F3F5F9")
 
         self.connected = False
+        self.authenticated = False
         self.tcp_sock: socket.socket | None = None
         self.udp_sock: socket.socket | None = None
         self.server_host = default_host
@@ -71,6 +72,7 @@ class NetChatClientApp:
         self.port_var = tk.StringVar(value=str(default_port))
         self.user_var = tk.StringVar(value=default_user)
         self.password_var = tk.StringVar(value=default_password)
+        self.endpoint_var = tk.StringVar(value=f"Server: {default_host}:{default_port}")
         self.status_var = tk.StringVar(value="● Offline")
 
         self.proto_var = tk.StringVar(value="TCP")
@@ -81,9 +83,14 @@ class NetChatClientApp:
         self.key_var = tk.StringVar(value=default_key)
         self.msg_var = tk.StringVar()
 
+        self.login_window: tk.Toplevel | None = None
+        self.login_status_var: tk.StringVar | None = None
+        self.login_status_lbl: tk.Label | None = None
+        self.login_btn: tk.Button | None = None
+
         self.reg_window: tk.Toplevel | None = None
         self.reg_status_var: tk.StringVar | None = None
-        self.reg_auto_login_var: tk.BooleanVar | None = None
+        self.reg_status_lbl: tk.Label | None = None
         self.reg_pending_creds: tuple[str, str] | None = None
 
         self.staff_window: tk.Toplevel | None = None
@@ -100,7 +107,10 @@ class NetChatClientApp:
         self.root.after(50, self._process_ui_queue)
         self.root.after(1000, self._refresh_online_timers)
 
-        if autoconnect:
+        self.root.withdraw()
+        self.open_login_window()
+
+        if autoconnect and default_user and default_password:
             self.root.after(300, self.connect)
 
     def _build_ui(self) -> None:
@@ -117,53 +127,46 @@ class NetChatClientApp:
         conn_frame = tk.Frame(self.root, bg="#1E293B", padx=12, pady=8)
         conn_frame.pack(fill=tk.X)
 
-        tk.Label(conn_frame, text="Server:", fg="#E2E8F0", bg="#1E293B", font=ui_font).pack(side=tk.LEFT)
-        self.host_entry = tk.Entry(conn_frame, textvariable=self.host_var, width=12, font=ui_font)
-        self.host_entry.pack(side=tk.LEFT, padx=(4, 8))
-
-        tk.Label(conn_frame, text="Port:", fg="#E2E8F0", bg="#1E293B", font=ui_font).pack(side=tk.LEFT)
-        self.port_entry = tk.Entry(conn_frame, textvariable=self.port_var, width=5, font=ui_font)
-        self.port_entry.pack(side=tk.LEFT, padx=(4, 8))
-
-        tk.Label(conn_frame, text="User:", fg="#E2E8F0", bg="#1E293B", font=ui_font).pack(side=tk.LEFT)
-        self.user_entry = tk.Entry(conn_frame, textvariable=self.user_var, width=11, font=ui_font)
-        self.user_entry.pack(side=tk.LEFT, padx=(4, 8))
-
-        tk.Label(conn_frame, text="Pass:", fg="#E2E8F0", bg="#1E293B", font=ui_font).pack(side=tk.LEFT)
-        self.pass_entry = tk.Entry(conn_frame, textvariable=self.password_var, width=11, font=ui_font, show="*")
-        self.pass_entry.pack(side=tk.LEFT, padx=(4, 8))
-
-        self.connect_btn = tk.Button(
+        tk.Label(
             conn_frame,
-            text="Login & Connect",
-            command=self.toggle_connection,
-            bg="#2563EB",
+            text="NetChat Suite",
+            fg="#38BDF8",
+            bg="#1E293B",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side=tk.LEFT, padx=(0, 14))
+
+        tk.Label(
+            conn_frame,
+            textvariable=self.endpoint_var,
+            fg="#CBD5E1",
+            bg="#1E293B",
+            font=ui_font,
+        ).pack(side=tk.LEFT, padx=(0, 14))
+
+        self.status_label = tk.Label(
+            conn_frame,
+            textvariable=self.status_var,
+            fg="#4ADE80",
+            bg="#1E293B",
+            font=bold_font,
+        )
+        self.status_label.pack(side=tk.LEFT)
+
+        self.logout_btn = tk.Button(
+            conn_frame,
+            text="Logout",
+            command=self.logout,
+            bg="#DC2626",
             fg="white",
-            activebackground="#1D4ED8",
+            activebackground="#B91C1C",
             activeforeground="white",
             font=bold_font,
             relief=tk.FLAT,
-            padx=10,
+            padx=12,
             pady=3,
             cursor="hand2",
         )
-        self.connect_btn.pack(side=tk.LEFT, padx=(2, 6))
-
-        self.create_acc_btn = tk.Button(
-            conn_frame,
-            text="Create Account",
-            command=self.open_register_window,
-            bg="#0EA5E9",
-            fg="white",
-            activebackground="#0284C7",
-            activeforeground="white",
-            font=bold_font,
-            relief=tk.FLAT,
-            padx=10,
-            pady=3,
-            cursor="hand2",
-        )
-        self.create_acc_btn.pack(side=tk.LEFT, padx=(0, 8))
+        self.logout_btn.pack(side=tk.RIGHT)
 
         self.staff_btn = tk.Button(
             conn_frame,
@@ -179,15 +182,6 @@ class NetChatClientApp:
             pady=3,
             cursor="hand2",
         )
-
-        self.status_label = tk.Label(
-            conn_frame,
-            textvariable=self.status_var,
-            fg="#F87171",
-            bg="#1E293B",
-            font=bold_font,
-        )
-        self.status_label.pack(side=tk.RIGHT)
 
         ctrl_frame = tk.Frame(self.root, bg="#E2E8F0", padx=12, pady=8, bd=1, relief=tk.GROOVE)
         ctrl_frame.pack(fill=tk.X)
@@ -358,7 +352,7 @@ class NetChatClientApp:
 
         self.sidebar_footer = tk.Label(
             sidebar,
-            text="Default Accounts:\nadmin / admin123  (Admin)\nmod / mod123  (Moderator)\nalice / alice123  (User)",
+            text="Tip: Online durations update live every second.\nAdmin can grant Moderator role to any chosen user.",
             bg="#F8FAFC",
             fg="#475569",
             font=("Segoe UI", 8),
@@ -468,57 +462,212 @@ class NetChatClientApp:
             self.drop_label_var.set("TCP Mode Packet Loss = 0% (Reliable)")
             self.loss_info_label.configure(fg="#1D4ED8")
 
+    def open_login_window(self, info_msg: str = "", is_error: bool = False) -> None:
+        if self.login_window is not None and self.login_window.winfo_exists():
+            if info_msg and self.login_status_var is not None and self.login_status_lbl is not None:
+                self.login_status_var.set(info_msg)
+                self.login_status_lbl.configure(fg="#DC2626" if is_error else "#15803D")
+            self.login_window.deiconify()
+            self.login_window.lift()
+            self.login_window.focus_force()
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title("NetChat Suite — Login")
+        win.geometry("430x400")
+        win.resizable(False, False)
+        win.configure(bg="#F8FAFC")
+        win.protocol("WM_DELETE_WINDOW", self._on_login_window_close)
+        self.login_window = win
+
+        ui_font = ("Segoe UI", 10)
+        bold_font = ("Segoe UI", 10, "bold")
+
+        hdr = tk.Frame(win, bg="#1E293B", padx=16, pady=12)
+        hdr.pack(fill=tk.X)
+        tk.Label(
+            hdr,
+            text="NetChat Suite Login",
+            bg="#1E293B",
+            fg="white",
+            font=("Segoe UI", 13, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            hdr,
+            text="Sign in as User or Admin to enter chat",
+            bg="#1E293B",
+            fg="#94A3B8",
+            font=("Segoe UI", 9),
+        ).pack(anchor="w")
+
+        form = tk.Frame(win, bg="#F8FAFC", padx=24, pady=16)
+        form.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(form, text="Server IP:", bg="#F8FAFC", font=bold_font).grid(row=0, column=0, sticky="w", pady=5)
+        srv_row = tk.Frame(form, bg="#F8FAFC")
+        srv_row.grid(row=0, column=1, sticky="ew", pady=5, padx=(8, 0))
+        tk.Entry(srv_row, textvariable=self.host_var, width=16, font=ui_font).pack(side=tk.LEFT)
+        tk.Label(srv_row, text="Port:", bg="#F8FAFC", font=bold_font).pack(side=tk.LEFT, padx=(10, 4))
+        tk.Entry(srv_row, textvariable=self.port_var, width=6, font=ui_font).pack(side=tk.LEFT)
+
+        tk.Label(form, text="Username:", bg="#F8FAFC", font=bold_font).grid(row=1, column=0, sticky="w", pady=6)
+        u_entry = tk.Entry(form, textvariable=self.user_var, width=28, font=ui_font)
+        u_entry.grid(row=1, column=1, sticky="ew", pady=6, padx=(8, 0))
+
+        tk.Label(form, text="Password:", bg="#F8FAFC", font=bold_font).grid(row=2, column=0, sticky="w", pady=6)
+        p_entry = tk.Entry(form, textvariable=self.password_var, width=28, font=ui_font, show="*")
+        p_entry.grid(row=2, column=1, sticky="ew", pady=6, padx=(8, 0))
+
+        show_pw = tk.BooleanVar(value=False)
+
+        def toggle_login_pw() -> None:
+            p_entry.configure(show="" if show_pw.get() else "*")
+
+        tk.Checkbutton(
+            form,
+            text="Show Password",
+            variable=show_pw,
+            command=toggle_login_pw,
+            bg="#F8FAFC",
+            font=("Segoe UI", 9),
+        ).grid(row=3, column=1, sticky="w", padx=(8, 0))
+
+        default_msg = info_msg or "Enter your credentials and click Login."
+        status_var = tk.StringVar(value=default_msg)
+        self.login_status_var = status_var
+        status_lbl = tk.Label(
+            form,
+            textvariable=status_var,
+            bg="#F8FAFC",
+            fg="#DC2626" if is_error else ("#15803D" if info_msg else "#475569"),
+            font=("Segoe UI", 9),
+            wraplength=360,
+        )
+        status_lbl.grid(row=4, column=0, columnspan=2, pady=(8, 10))
+        self.login_status_lbl = status_lbl
+
+        login_btn = tk.Button(
+            form,
+            text="Login",
+            command=self.connect,
+            bg="#2563EB",
+            fg="white",
+            activebackground="#1D4ED8",
+            activeforeground="white",
+            font=bold_font,
+            relief=tk.FLAT,
+            pady=6,
+            cursor="hand2",
+        )
+        login_btn.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        self.login_btn = login_btn
+
+        sep = tk.Frame(form, height=1, bg="#CBD5E1")
+        sep.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(2, 10))
+
+        reg_row = tk.Frame(form, bg="#F8FAFC")
+        reg_row.grid(row=7, column=0, columnspan=2, sticky="ew")
+        tk.Label(reg_row, text="Don't have an account?", bg="#F8FAFC", fg="#334155", font=ui_font).pack(side=tk.LEFT)
+        tk.Button(
+            reg_row,
+            text="Create New Account",
+            command=self.open_register_window,
+            bg="#0EA5E9",
+            fg="white",
+            activebackground="#0284C7",
+            activeforeground="white",
+            font=bold_font,
+            relief=tk.FLAT,
+            padx=12,
+            pady=4,
+            cursor="hand2",
+        ).pack(side=tk.RIGHT)
+
+        tk.Label(
+            form,
+            text="Default Admin Account: admin / admin123",
+            bg="#F8FAFC",
+            fg="#64748B",
+            font=("Segoe UI", 8),
+        ).grid(row=8, column=0, columnspan=2, pady=(12, 0))
+
+        form.columnconfigure(1, weight=1)
+        p_entry.bind("<Return>", lambda _e: self.connect())
+        u_entry.bind("<Return>", lambda _e: p_entry.focus_set())
+        if self.user_var.get():
+            p_entry.focus_set()
+        else:
+            u_entry.focus_set()
+
+    def _on_login_window_close(self) -> None:
+        if self.reg_window is not None and self.reg_window.winfo_exists():
+            self.reg_window.destroy()
+            self.reg_window = None
+        if self.login_window is not None and self.login_window.winfo_exists():
+            self.login_window.destroy()
+            self.login_window = None
+        if not self.authenticated:
+            self.disconnect(silent=True, return_to_login=False)
+            self.root.destroy()
+
     def open_register_window(self) -> None:
         if self.reg_window is not None and self.reg_window.winfo_exists():
             self.reg_window.lift()
             self.reg_window.focus_force()
             return
 
-        win = tk.Toplevel(self.root)
-        win.title("Create User Account")
-        win.geometry("400x310")
+        parent = self.login_window if (self.login_window is not None and self.login_window.winfo_exists()) else self.root
+        win = tk.Toplevel(parent)
+        win.title("NetChat Suite — Create User Account")
+        win.geometry("420x340")
         win.resizable(False, False)
         win.configure(bg="#F8FAFC")
-        win.transient(self.root)
+        win.transient(parent)
         win.grab_set()
         self.reg_window = win
 
         ui_font = ("Segoe UI", 10)
         bold_font = ("Segoe UI", 10, "bold")
 
+        hdr = tk.Frame(win, bg="#0F172A", padx=16, pady=12)
+        hdr.pack(fill=tk.X)
         tk.Label(
-            win,
-            text="Create New NetChat Account",
-            bg="#1E293B",
+            hdr,
+            text="Create User Account",
+            bg="#0F172A",
             fg="white",
-            font=("Segoe UI", 11, "bold"),
-            pady=10,
-        ).pack(fill=tk.X)
+            font=("Segoe UI", 12, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            hdr,
+            text="Register a new user account to sign in",
+            bg="#0F172A",
+            fg="#94A3B8",
+            font=("Segoe UI", 9),
+        ).pack(anchor="w")
 
-        form = tk.Frame(win, bg="#F8FAFC", padx=20, pady=14)
+        form = tk.Frame(win, bg="#F8FAFC", padx=22, pady=14)
         form.pack(fill=tk.BOTH, expand=True)
 
         u_var = tk.StringVar()
         p1_var = tk.StringVar()
         p2_var = tk.StringVar()
         show_var = tk.BooleanVar(value=False)
-        auto_login_var = tk.BooleanVar(value=True)
         status_var = tk.StringVar(value="Username: 3-24 chars | Password: min 4 chars")
         self.reg_status_var = status_var
-        self.reg_auto_login_var = auto_login_var
 
-        tk.Label(form, text="Username:", bg="#F8FAFC", font=bold_font).grid(row=0, column=0, sticky="w", pady=5)
+        tk.Label(form, text="Username:", bg="#F8FAFC", font=bold_font).grid(row=0, column=0, sticky="w", pady=6)
         u_entry = tk.Entry(form, textvariable=u_var, width=26, font=ui_font)
-        u_entry.grid(row=0, column=1, pady=5, padx=(8, 0))
+        u_entry.grid(row=0, column=1, pady=6, padx=(8, 0))
         u_entry.focus_set()
 
-        tk.Label(form, text="Password:", bg="#F8FAFC", font=bold_font).grid(row=1, column=0, sticky="w", pady=5)
+        tk.Label(form, text="Password:", bg="#F8FAFC", font=bold_font).grid(row=1, column=0, sticky="w", pady=6)
         p1_entry = tk.Entry(form, textvariable=p1_var, width=26, font=ui_font, show="*")
-        p1_entry.grid(row=1, column=1, pady=5, padx=(8, 0))
+        p1_entry.grid(row=1, column=1, pady=6, padx=(8, 0))
 
-        tk.Label(form, text="Confirm Password:", bg="#F8FAFC", font=bold_font).grid(row=2, column=0, sticky="w", pady=5)
+        tk.Label(form, text="Confirm Password:", bg="#F8FAFC", font=bold_font).grid(row=2, column=0, sticky="w", pady=6)
         p2_entry = tk.Entry(form, textvariable=p2_var, width=26, font=ui_font, show="*")
-        p2_entry.grid(row=2, column=1, pady=5, padx=(8, 0))
+        p2_entry.grid(row=2, column=1, pady=6, padx=(8, 0))
 
         def toggle_pw() -> None:
             ch = "" if show_var.get() else "*"
@@ -532,18 +681,11 @@ class NetChatClientApp:
             command=toggle_pw,
             bg="#F8FAFC",
             font=("Segoe UI", 9),
-        ).grid(row=3, column=1, sticky="w", padx=(8, 0), pady=(2, 0))
+        ).grid(row=3, column=1, sticky="w", padx=(8, 0), pady=(2, 4))
 
-        tk.Checkbutton(
-            form,
-            text="Auto-login after creating account",
-            variable=auto_login_var,
-            bg="#F8FAFC",
-            font=("Segoe UI", 9),
-        ).grid(row=4, column=1, sticky="w", padx=(8, 0), pady=(2, 8))
-
-        status_lbl = tk.Label(form, textvariable=status_var, bg="#F8FAFC", fg="#475569", font=("Segoe UI", 9), wraplength=350)
-        status_lbl.grid(row=5, column=0, columnspan=2, pady=(4, 10))
+        status_lbl = tk.Label(form, textvariable=status_var, bg="#F8FAFC", fg="#475569", font=("Segoe UI", 9), wraplength=360)
+        status_lbl.grid(row=4, column=0, columnspan=2, pady=(6, 12))
+        self.reg_status_lbl = status_lbl
 
         def submit_register() -> None:
             uname = u_var.get().strip()
@@ -566,7 +708,7 @@ class NetChatClientApp:
             try:
                 port = int(self.port_var.get().strip())
             except ValueError:
-                status_var.set("Invalid TCP Port on main window.")
+                status_var.set("Invalid TCP Port on Login window.")
                 status_lbl.configure(fg="#DC2626")
                 return
 
@@ -580,7 +722,7 @@ class NetChatClientApp:
             ).start()
 
         btn_row = tk.Frame(form, bg="#F8FAFC")
-        btn_row.grid(row=6, column=0, columnspan=2)
+        btn_row.grid(row=5, column=0, columnspan=2)
 
         tk.Button(
             btn_row,
@@ -597,7 +739,7 @@ class NetChatClientApp:
 
         tk.Button(
             btn_row,
-            text="Cancel",
+            text="Back to Login",
             command=win.destroy,
             bg="#CBD5E1",
             fg="#0F172A",
@@ -1035,11 +1177,22 @@ class NetChatClientApp:
                 if cur not in non_admin_names:
                     self.staff_target_var.set(non_admin_names[0] if non_admin_names else "")
 
-    def toggle_connection(self) -> None:
-        if self.connected:
-            self.disconnect()
-        else:
-            self.connect()
+    def _set_login_feedback(self, msg: str, is_error: bool = False) -> None:
+        if self.login_status_var is not None and self.login_window is not None and self.login_window.winfo_exists():
+            self.login_status_var.set(msg)
+            if self.login_status_lbl is not None:
+                self.login_status_lbl.configure(fg="#DC2626" if is_error else "#2563EB")
+
+    def _clear_chat_and_wire_logs(self) -> None:
+        self.chat_text.configure(state=tk.NORMAL)
+        self.chat_text.delete("1.0", tk.END)
+        self.chat_text.configure(state=tk.DISABLED)
+        self._clear_wire_log()
+
+    def logout(self) -> None:
+        self.password_var.set("")
+        self.disconnect(silent=True, return_to_login=True)
+        self.open_login_window("Logged out. Sign in or create a new account.")
 
     def connect(self) -> None:
         if self.connected:
@@ -1049,15 +1202,16 @@ class NetChatClientApp:
         try:
             tcp_port = int(self.port_var.get().strip())
         except ValueError:
-            messagebox.showerror("Error", "Please enter a valid port number (e.g., 5000).")
+            self._set_login_feedback("Please enter a valid port number (e.g., 5000).", is_error=True)
             return
 
         username = self.user_var.get().strip()
         password = self.password_var.get()
         if not username or not password:
-            messagebox.showwarning("Credentials Required", "Enter both Username and Password, or click 'Create Account'.")
+            self._set_login_feedback("Please enter both Username and Password.", is_error=True)
             return
 
+        self._set_login_feedback("Connecting and verifying credentials...", is_error=False)
         try:
             tcp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             tcp_sock.settimeout(4.0)
@@ -1067,7 +1221,7 @@ class NetChatClientApp:
             udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             udp_sock.bind(("", 0))
         except OSError as exc:
-            messagebox.showerror("Connection Failed", f"Could not connect to server:\n{exc}\n\nMake sure the server is running.")
+            self._set_login_feedback(f"Connection failed: {exc}", is_error=True)
             return
 
         self.tcp_sock = tcp_sock
@@ -1083,28 +1237,29 @@ class NetChatClientApp:
 
         self._send_tcp_json({"type": "login", "user": username, "password": password})
 
-    def disconnect(self, silent: bool = False) -> None:
-        if not self.connected:
-            return
-        self.connected = False
+    def disconnect(self, silent: bool = False, return_to_login: bool = False) -> None:
+        was_auth = self.authenticated
+        self.authenticated = False
+        if self.connected:
+            self.connected = False
 
-        if self.tcp_sock is not None:
-            try:
-                self._send_tcp_json({"type": "leave", "user": self.assigned_user})
-            except OSError:
-                pass
-            try:
-                self.tcp_sock.close()
-            except OSError:
-                pass
-            self.tcp_sock = None
+            if self.tcp_sock is not None:
+                try:
+                    self._send_tcp_json({"type": "leave", "user": self.assigned_user})
+                except OSError:
+                    pass
+                try:
+                    self.tcp_sock.close()
+                except OSError:
+                    pass
+                self.tcp_sock = None
 
-        if self.udp_sock is not None:
-            try:
-                self.udp_sock.close()
-            except OSError:
-                pass
-            self.udp_sock = None
+            if self.udp_sock is not None:
+                try:
+                    self.udp_sock.close()
+                except OSError:
+                    pass
+                self.udp_sock = None
 
         if self.staff_window is not None and self.staff_window.winfo_exists():
             self.staff_window.destroy()
@@ -1116,20 +1271,26 @@ class NetChatClientApp:
         self.all_accounts = []
         self._refresh_online_timers()
         self._set_connection_ui(False)
-        if not silent:
-            self._append_system("You disconnected from the server.", "sys_info")
+
+        if return_to_login:
+            if self.root.winfo_exists():
+                self.root.withdraw()
+            if not silent and was_auth:
+                self.open_login_window("Disconnected from server.", is_error=True)
+            elif self.login_window is None or not self.login_window.winfo_exists():
+                self.open_login_window()
 
     def _update_staff_button(self) -> None:
-        if self.connected and self.assigned_role in ("admin", "moderator"):
+        if self.connected and self.authenticated and self.assigned_role in ("admin", "moderator"):
             label = "🛡️ Admin Panel" if self.assigned_role == "admin" else "🛡️ Moderator Panel"
             self.staff_btn.configure(text=label)
             if self.staff_btn.winfo_manager() != "pack":
-                self.staff_btn.pack(side=tk.LEFT, padx=(0, 8), before=self.status_label)
+                self.staff_btn.pack(side=tk.RIGHT, padx=(0, 8))
         else:
             if self.staff_btn.winfo_manager() == "pack":
                 self.staff_btn.pack_forget()
 
-        if self.connected and self.assigned_role == "admin":
+        if self.connected and self.authenticated and self.assigned_role == "admin":
             if self.quick_role_frame.winfo_manager() != "pack":
                 self.quick_role_frame.pack(fill=tk.X, side=tk.BOTTOM, before=self.sidebar_footer)
         else:
@@ -1137,19 +1298,13 @@ class NetChatClientApp:
                 self.quick_role_frame.pack_forget()
 
     def _set_connection_ui(self, is_connected: bool) -> None:
-        state = tk.DISABLED if is_connected else tk.NORMAL
-        self.host_entry.configure(state=state)
-        self.port_entry.configure(state=state)
-        self.user_entry.configure(state=state)
-        self.pass_entry.configure(state=state)
-        self.create_acc_btn.configure(state=state)
+        if self.login_btn is not None and self.login_btn.winfo_exists():
+            self.login_btn.configure(state=tk.DISABLED if is_connected else tk.NORMAL)
 
         if is_connected:
-            self.connect_btn.configure(text="Disconnect", bg="#DC2626", activebackground="#B91C1C")
             self.status_var.set("● Authenticating...")
             self.status_label.configure(fg="#FBBF24")
         else:
-            self.connect_btn.configure(text="Login & Connect", bg="#2563EB", activebackground="#1D4ED8")
             self.status_var.set("● Offline")
             self.status_label.configure(fg="#F87171")
         self._update_staff_button()
@@ -1265,7 +1420,7 @@ class NetChatClientApp:
                 kind, payload = self.ui_queue.get_nowait()
                 if kind == "disconnected":
                     if self.connected:
-                        self.disconnect()
+                        self.disconnect(silent=False, return_to_login=True)
                 elif kind == "register_result":
                     self._handle_register_result(payload)
                 elif kind in ("tcp_msg", "udp_msg"):
@@ -1283,12 +1438,13 @@ class NetChatClientApp:
         if not ok:
             if self.reg_status_var is not None and self.reg_window is not None and self.reg_window.winfo_exists():
                 self.reg_status_var.set(message)
+                if self.reg_status_lbl is not None:
+                    self.reg_status_lbl.configure(fg="#DC2626")
             else:
                 messagebox.showerror("Registration Failed", message)
             return
 
         creds = self.reg_pending_creds
-        auto_login = bool(self.reg_auto_login_var.get()) if self.reg_auto_login_var is not None else False
         if self.reg_window is not None and self.reg_window.winfo_exists():
             self.reg_window.destroy()
             self.reg_window = None
@@ -1296,28 +1452,25 @@ class NetChatClientApp:
         if creds is not None:
             self.user_var.set(creds[0])
             self.password_var.set(creds[1])
-        self._append_system(f"✅ {message}", "sys_join")
-        if auto_login and not self.connected:
-            self.connect()
-        else:
-            messagebox.showinfo("Account Created", message)
+
+        self.open_login_window(f"✅ {message} Click 'Login' to sign in.", is_error=False)
 
     def _handle_server_message(self, raw: str, msg: dict[str, Any]) -> None:
         mtype = msg.get("type")
 
         if mtype == "auth_error":
             err = str(msg.get("message", "Authentication failed."))
-            self.disconnect(silent=True)
-            self._append_system(f"❌ Login failed: {err}", "sys_leave")
-            messagebox.showerror("Authentication Failed", err)
+            self.disconnect(silent=True, return_to_login=True)
+            self.open_login_window(err, is_error=True)
 
         elif mtype == "kicked":
             reason = str(msg.get("reason", "Disconnected by moderation."))
-            self.disconnect(silent=True)
-            self._append_system(f"🚫 Disconnected: {reason}", "sys_leave")
+            self.disconnect(silent=True, return_to_login=True)
+            self.open_login_window(f"Disconnected: {reason}", is_error=True)
             messagebox.showwarning("Disconnected by Moderation", reason)
 
         elif mtype == "welcome":
+            self.authenticated = True
             self.assigned_user = msg.get("user", self.assigned_user)
             self.assigned_role = msg.get("role", "user")
             self.udp_token = str(msg.get("udp_token", ""))
@@ -1325,9 +1478,19 @@ class NetChatClientApp:
             self.server_udp_port = int(msg.get("udp_port", self.server_udp_port))
             server_time = float(msg.get("server_time", time.time()))
             self.server_clock_offset = server_time - time.time()
-            self.status_var.set(f"● Online: {self.assigned_user} [{self.assigned_role.upper()}]")
+
+            if self.login_window is not None and self.login_window.winfo_exists():
+                self.login_window.destroy()
+                self.login_window = None
+
+            self._clear_chat_and_wire_logs()
+            self.endpoint_var.set(f"Server: {self.server_host}:{self.port_var.get().strip()}")
+            self.status_var.set(f"● Logged in: {self.assigned_user} [{self.assigned_role.upper()}]")
             self.status_label.configure(fg="#4ADE80")
             self._update_staff_button()
+
+            self.root.deiconify()
+            self.root.lift()
 
             try:
                 self._send_udp_json({"type": "udp_hello", "user": self.assigned_user, "token": self.udp_token})
@@ -1336,7 +1499,7 @@ class NetChatClientApp:
 
         elif mtype == "role_updated":
             self.assigned_role = str(msg.get("role", "user"))
-            self.status_var.set(f"● Online: {self.assigned_user} [{self.assigned_role.upper()}]")
+            self.status_var.set(f"● Logged in: {self.assigned_user} [{self.assigned_role.upper()}]")
             self._update_staff_button()
             if self.assigned_role not in ("admin", "moderator") and self.staff_window is not None and self.staff_window.winfo_exists():
                 self.staff_window.destroy()
@@ -1473,7 +1636,7 @@ class NetChatClientApp:
         self.wire_text.configure(state=tk.DISABLED)
 
     def _on_close(self) -> None:
-        self.disconnect(silent=True)
+        self.disconnect(silent=True, return_to_login=False)
         self.root.destroy()
 
 
@@ -1481,8 +1644,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="NetChat Suite GUI Client")
     parser.add_argument("--host", default="127.0.0.1", help="Server IP (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=5000, help="Server TCP port (default: 5000)")
-    parser.add_argument("--user", default="alice", help="Initial username")
-    parser.add_argument("--password", default="alice123", help="Initial password")
+    parser.add_argument("--user", default="", help="Initial username")
+    parser.add_argument("--password", default="", help="Initial password")
     parser.add_argument("--key", default="netlab2026", help="Initial encryption secret key")
     parser.add_argument("--autoconnect", action="store_true", help="Connect automatically on startup")
     args = parser.parse_args()
