@@ -81,6 +81,9 @@ class WebBridge:
 
                 if parsed.path == "/api/poll":
                     self._send_json(200, bridge.chat_server.handle_web_poll(sid))
+                elif parsed.path == "/api/session":
+                    code, payload = bridge.chat_server.handle_web_session(sid)
+                    self._send_json(code, payload)
                 elif parsed.path == "/api/accounts":
                     self._send_json(200, bridge.chat_server.handle_web_accounts(sid))
                 elif parsed.path == "/api/urls":

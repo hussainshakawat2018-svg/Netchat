@@ -594,6 +594,36 @@ class ChatServer:
                 self.web_sessions.pop(sid, None)
         return {"ok": True, "events": events}
 
+    def handle_web_session(self, sid: str) -> tuple[int, dict[str, Any]]:
+        with self.web_lock:
+            sess = self.web_sessions.get(sid)
+            if sess is None or sess.get("kicked"):
+                return 401, {"ok": False, "message": "Session expired or invalid."}
+            now = time.time()
+            sess["last_seen"] = now
+            user = sess["user"]
+            role = sess["role"]
+            created_at = sess.get("created_at", now)
+            joined_at = sess.get("joined_at", now)
+        presence_payload = self._presence_payload()
+        with self.web_lock:
+            sess = self.web_sessions.get(sid)
+            if sess is not None and not sess.get("kicked"):
+                sess["events"].append(presence_payload)
+        log_hist: list[str] = []
+        if role == "admin":
+            with self.log_lock:
+                log_hist = list(self.log_history)
+        return 200, {
+            "ok": True,
+            "sid": sid,
+            "user": user,
+            "role": role,
+            "created_at": created_at,
+            "joined_at": joined_at,
+            "log_history": log_hist,
+        }
+
     def _push_rooms_to_users(self, target_keys: set[str] | None = None) -> None:
         with self.web_lock:
             for sess in self.web_sessions.values():
@@ -1043,7 +1073,7 @@ class ChatServer:
             with self.web_lock:
                 for sid in list(self.web_sessions.keys()):
                     sess = self.web_sessions[sid]
-                    if now - float(sess["last_seen"]) > 25.0:
+                    if now - float(sess["last_seen"]) > 3600.0:
                         self.web_sessions.pop(sid, None)
                         if not sess.get("kicked"):
                             expired_users.append(sess["user"])

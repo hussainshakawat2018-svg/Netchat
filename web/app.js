@@ -27,6 +27,82 @@
     logLines: 0
   };
 
+  const STORE_SID = "netchat.sid";
+  const STORE_ROOM = "netchat.room";
+  const STORE_VIEW = "netchat.view";
+
+  function storageGet(store, key) {
+    try {
+      return store.getItem(key) || "";
+    } catch (_e) {
+      return "";
+    }
+  }
+
+  function storageSet(store, key, val) {
+    try {
+      store.setItem(key, val);
+    } catch (_e) {}
+  }
+
+  function storageRemove(store, key) {
+    try {
+      store.removeItem(key);
+    } catch (_e) {}
+  }
+
+  function saveStoredSession(sid, room, view) {
+    const r = room || "lab";
+    const v = view || "chat";
+    storageSet(window.sessionStorage, STORE_SID, sid);
+    storageSet(window.sessionStorage, STORE_ROOM, r);
+    storageSet(window.sessionStorage, STORE_VIEW, v);
+    storageSet(window.localStorage, STORE_SID, sid);
+    storageSet(window.localStorage, STORE_ROOM, r);
+    storageSet(window.localStorage, STORE_VIEW, v);
+  }
+
+  function saveStoredNav(room, view) {
+    if (!state.sid) return;
+    const r = room || "lab";
+    const v = view || "chat";
+    storageSet(window.sessionStorage, STORE_ROOM, r);
+    storageSet(window.sessionStorage, STORE_VIEW, v);
+    if (storageGet(window.localStorage, STORE_SID) === state.sid) {
+      storageSet(window.localStorage, STORE_ROOM, r);
+      storageSet(window.localStorage, STORE_VIEW, v);
+    }
+  }
+
+  function loadStoredSession() {
+    const ssSid = storageGet(window.sessionStorage, STORE_SID);
+    if (ssSid) {
+      return {
+        sid: ssSid,
+        room: storageGet(window.sessionStorage, STORE_ROOM) || "lab",
+        view: storageGet(window.sessionStorage, STORE_VIEW) || "chat"
+      };
+    }
+    const lsSid = storageGet(window.localStorage, STORE_SID);
+    return {
+      sid: lsSid,
+      room: storageGet(window.localStorage, STORE_ROOM) || "lab",
+      view: storageGet(window.localStorage, STORE_VIEW) || "chat"
+    };
+  }
+
+  function clearStoredSession(targetSid) {
+    storageRemove(window.sessionStorage, STORE_SID);
+    storageRemove(window.sessionStorage, STORE_ROOM);
+    storageRemove(window.sessionStorage, STORE_VIEW);
+    const lsSid = storageGet(window.localStorage, STORE_SID);
+    if (!targetSid || !lsSid || lsSid === targetSid) {
+      storageRemove(window.localStorage, STORE_SID);
+      storageRemove(window.localStorage, STORE_ROOM);
+      storageRemove(window.localStorage, STORE_VIEW);
+    }
+  }
+
   const el = {
     authScreen: document.getElementById("authScreen"),
     appShell: document.getElementById("appShell"),
@@ -441,15 +517,18 @@
   async function switchRoom(roomId) {
     state.activeRoom = roomId;
     state.unread[roomId] = 0;
+    if (state.sid) {
+      saveStoredNav(state.activeRoom, state.activeView);
+    }
     renderRoomsAndDms();
     clearMessagesPane();
-    if (!state.sid) return;
+    if (!state.sid) return false;
     const res = await api(`/api/room/messages?sid=${encodeURIComponent(state.sid)}&room=${encodeURIComponent(roomId)}`);
     if (!res.ok) {
       appendSystemPill(res.message || "Could not load room history.", true, false);
-      return;
+      return false;
     }
-    if (state.activeRoom !== roomId) return;
+    if (state.activeRoom !== roomId) return true;
     clearMessagesPane();
     for (const ev of res.messages || []) {
       if (ev.type === "chat") {
@@ -460,6 +539,7 @@
       }
     }
     el.msgList.scrollTop = el.msgList.scrollHeight;
+    return true;
   }
 
   async function refreshRooms() {
@@ -665,6 +745,9 @@
   function setActiveView(view) {
     if (view === "console" && state.role !== "admin") return;
     state.activeView = view;
+    if (state.sid) {
+      saveStoredNav(state.activeRoom, state.activeView);
+    }
     const isConsole = view === "console";
     el.viewSeg.classList.toggle("is-second", isConsole);
     el.tabChatView.setAttribute("aria-selected", String(!isConsole));
@@ -734,7 +817,9 @@
   }
 
   function resetToAuth(msg, isError) {
+    const prevSid = state.sid;
     state.sid = "";
+    clearStoredSession(prevSid);
     state.user = "";
     state.role = "user";
     state.activeRoom = "lab";
@@ -841,6 +926,56 @@
   el.tabSignIn.addEventListener("click", () => setAuthMode(false));
   el.tabRegister.addEventListener("click", () => setAuthMode(true));
 
+  async function enterSession(sessionData, initialRoom, initialView) {
+    const targetRoom = initialRoom || "lab";
+    const targetView = initialView === "console" && sessionData.role === "admin" ? "console" : "chat";
+
+    state.sid = sessionData.sid;
+    state.user = sessionData.user;
+    state.role = sessionData.role;
+    state.createdAt = sessionData.created_at || 0;
+    state.sessionStartedAt = sessionData.joined_at || Date.now() / 1000;
+    state.activeView = targetView;
+    state.activeRoom = targetRoom;
+    state.unread = {};
+
+    saveStoredSession(state.sid, state.activeRoom, state.activeView);
+
+    clearMessagesPane();
+    el.liveLogBox.textContent = "";
+    state.logLines = 0;
+    for (const line of sessionData.log_history || []) {
+      appendLogLine(line);
+    }
+
+    el.authScreen.classList.add("hidden");
+    el.appShell.classList.remove("hidden");
+    setProtoMode("tcp");
+    applyRoleUI();
+    setActiveView(targetView);
+
+    await pollOnce();
+    await refreshRooms();
+    const ok = await switchRoom(targetRoom);
+    if (!ok && targetRoom !== "lab") {
+      await switchRoom("lab");
+    }
+
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+    }
+    if (state.uiTimer) {
+      clearInterval(state.uiTimer);
+    }
+    state.pollTimer = setInterval(pollOnce, 800);
+    state.uiTimer = setInterval(() => {
+      renderOnlineList();
+      if (state.role === "admin" && state.activeView === "console") {
+        renderConsolePeople();
+      }
+    }, 1000);
+  }
+
   el.authForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const u = el.authUser.value.trim();
@@ -874,35 +1009,7 @@
       return;
     }
 
-    state.sid = res.sid;
-    state.user = res.user;
-    state.role = res.role;
-    state.createdAt = res.created_at || 0;
-    state.sessionStartedAt = Date.now() / 1000;
-    state.activeView = "chat";
-    state.activeRoom = "lab";
-    state.unread = {};
-
-    clearMessagesPane();
-    el.liveLogBox.textContent = "";
-    state.logLines = 0;
-
-    el.authScreen.classList.add("hidden");
-    el.appShell.classList.remove("hidden");
-    setActiveView("chat");
-    setProtoMode("tcp");
-    applyRoleUI();
-
-    await pollOnce();
-    await switchRoom("lab");
-    await refreshRooms();
-    state.pollTimer = setInterval(pollOnce, 800);
-    state.uiTimer = setInterval(() => {
-      renderOnlineList();
-      if (state.role === "admin" && state.activeView === "console") {
-        renderConsolePeople();
-      }
-    }, 1000);
+    await enterSession(res, "lab", "chat");
   });
 
   async function doLogout() {
@@ -1124,4 +1231,33 @@
       el.pwConfirm.value = "";
     }
   });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.sid) {
+      pollOnce();
+    }
+  });
+
+  window.addEventListener("pageshow", () => {
+    if (state.sid) {
+      pollOnce();
+    }
+  });
+
+  async function restoreSessionOnLoad() {
+    const stored = loadStoredSession();
+    if (!stored.sid) return;
+    el.authScreen.classList.add("hidden");
+    try {
+      const res = await api(`/api/session?sid=${encodeURIComponent(stored.sid)}`);
+      if (res && res.ok) {
+        await enterSession(res, stored.room, stored.view);
+        return;
+      }
+    } catch (_err) {}
+    clearStoredSession(stored.sid);
+    el.authScreen.classList.remove("hidden");
+  }
+
+  restoreSessionOnLoad();
 })();

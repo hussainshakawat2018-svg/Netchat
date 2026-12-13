@@ -409,15 +409,30 @@ def test_auth_moderation_and_protocols() -> None:
             )
             assert good_pw_code == 200 and good_pw_res["ok"] is True
             assert http_post("/api/logout", {"sid": wsid})["ok"] is True
+            old_sess_code, _sh, old_sess_raw = http_get_raw(f"/api/session?sid={wsid}")
+            assert old_sess_code == 401 and json.loads(old_sess_raw)["ok"] is False
             assert http_post("/api/login", {"user": "webuser", "password": "web123"})["ok"] is False
             relogin = http_post("/api/login", {"user": "webuser", "password": "web456"})
             assert relogin["ok"] is True
             wsid = relogin["sid"]
 
+            sess_u_code, _suh, sess_u_raw = http_get_raw(f"/api/session?sid={wsid}")
+            sess_u = json.loads(sess_u_raw)
+            assert sess_u_code == 200 and sess_u["ok"] is True and sess_u["user"] == "webuser"
+            assert sess_u["role"] == "user" and sess_u["log_history"] == []
+
+            sess_missing_code, _smh, sess_missing_raw = http_get_raw("/api/session?sid=nonexistent")
+            assert sess_missing_code == 401 and json.loads(sess_missing_raw)["ok"] is False
+
             c_admin.close()
             w_admin_web = http_post("/api/login", {"user": "admin", "password": "admin123"})
             assert w_admin_web["ok"] is True and w_admin_web["role"] == "admin"
             asid = w_admin_web["sid"]
+
+            sess_a_code, _sah, sess_a_raw = http_get_raw(f"/api/session?sid={asid}")
+            sess_a = json.loads(sess_a_raw)
+            assert sess_a_code == 200 and sess_a["ok"] is True and sess_a["user"] == "admin"
+            assert sess_a["role"] == "admin" and len(sess_a["log_history"]) > 0
 
             urls_code, _, urls_raw = http_get_raw(f"/api/urls?sid={asid}")
             urls_json = json.loads(urls_raw)
