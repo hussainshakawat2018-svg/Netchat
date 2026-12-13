@@ -449,6 +449,55 @@ def test_auth_moderation_and_protocols() -> None:
             _, user_poll_raw = http_get(f"/api/poll?sid={wsid}")
             assert not any(ev.get("type") == "wire" for ev in json.loads(user_poll_raw)["events"])
 
+            assert http_post("/api/register", {"user": "user2", "password": "u2pass"})["ok"] is True
+            assert http_post("/api/register", {"user": "user3", "password": "u3pass"})["ok"] is True
+            sid2 = http_post("/api/login", {"user": "user2", "password": "u2pass"})["sid"]
+            sid3 = http_post("/api/login", {"user": "user3", "password": "u3pass"})["sid"]
+            http_get(f"/api/poll?sid={wsid}")
+            http_get(f"/api/poll?sid={sid2}")
+            http_get(f"/api/poll?sid={sid3}")
+
+            dm_id = "dm:user2:webuser"
+            dm_send = http_post_raw("/api/chat", {"sid": wsid, "text": "Secret DM text", "room": dm_id})
+            assert dm_send[0] == 200 and dm_send[1]["ok"] is True
+
+            p1 = json.loads(http_get(f"/api/poll?sid={wsid}")[1])["events"]
+            p2 = json.loads(http_get(f"/api/poll?sid={sid2}")[1])["events"]
+            p3 = json.loads(http_get(f"/api/poll?sid={sid3}")[1])["events"]
+            assert any(e.get("type") == "chat" and e.get("room") == dm_id and e.get("body") == "Secret DM text" for e in p1)
+            assert any(e.get("type") == "chat" and e.get("room") == dm_id and e.get("body") == "Secret DM text" for e in p2)
+            assert not any(e.get("body") == "Secret DM text" for e in p3)
+
+            assert http_get_raw(f"/api/room/messages?sid={sid3}&room={dm_id}")[0] == 403
+            assert http_post_raw("/api/chat", {"sid": sid3, "text": "Snooping", "room": dm_id})[0] == 403
+
+            grp_create = http_post_raw("/api/groups", {"sid": wsid, "name": "Lab Study", "members": ["user2"]})
+            assert grp_create[0] == 200 and grp_create[1]["ok"] is True
+            gid = grp_create[1]["group"]["id"]
+
+            assert http_get_raw(f"/api/room/messages?sid={sid3}&room={gid}")[0] == 403
+            assert http_post_raw("/api/chat", {"sid": sid3, "text": "Intruder", "room": gid})[0] == 403
+
+            assert http_post_raw("/api/chat", {"sid": sid2, "text": "Group hello", "room": gid})[0] == 200
+            gp1 = json.loads(http_get(f"/api/poll?sid={wsid}")[1])["events"]
+            gp3 = json.loads(http_get(f"/api/poll?sid={sid3}")[1])["events"]
+            assert any(e.get("type") == "chat" and e.get("room") == gid and e.get("body") == "Group hello" for e in gp1)
+            assert not any(e.get("body") == "Group hello" for e in gp3)
+
+            add_res = http_post_raw("/api/groups/add", {"sid": wsid, "room": gid, "user": "user3"})
+            assert add_res[0] == 200 and add_res[1]["ok"] is True
+            u3_hist = json.loads(http_get_raw(f"/api/room/messages?sid={sid3}&room={gid}")[2])
+            assert any(m.get("body") == "Group hello" for m in u3_hist["messages"])
+
+            leave_res = http_post_raw("/api/groups/leave", {"sid": sid3, "room": gid})
+            assert leave_res[0] == 200 and leave_res[1]["ok"] is True
+            assert http_get_raw(f"/api/room/messages?sid={sid3}&room={gid}")[0] == 403
+
+            assert http_post("/api/mod", {"sid": asid, "action": "mute", "target": "webuser", "duration": 60})["ok"] is True
+            assert http_post_raw("/api/chat", {"sid": wsid, "text": "Muted DM", "room": dm_id})[0] == 403
+            assert http_post_raw("/api/chat", {"sid": wsid, "text": "Muted Group", "room": gid})[0] == 403
+            assert http_post("/api/mod", {"sid": asid, "action": "unmute", "target": "webuser"})["ok"] is True
+
             ban_web_res = http_post("/api/mod", {"sid": asid, "action": "ban", "target": "webuser"})
             assert ban_web_res["ok"] is True
 
