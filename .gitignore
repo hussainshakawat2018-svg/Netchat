@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+*$py.class
+users_db.json
+.idea/
