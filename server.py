@@ -105,3 +105,65 @@ class ChatServer:
                 if info["user"].lower() == key:
                     return sock
         return None
+
+    def _presence_payload(self) -> dict[str, Any]:
+        with self.lock:
+            snapshot = list(self.clients.values())
+        users: list[dict[str, Any]] = []
+        for info in snapshot:
+            muted, _ = self.auth.check_muted(info["user"])
+            users.append(
+                {
+                    "user": info["user"],
+                    "role": info["role"],
+                    "joined_at": info["joined_at"],
+                    "muted": muted,
+                }
+            )
+        users.sort(key=lambda u: u["joined_at"])
+        return {
+            "type": "presence",
+            "users": users,
+            "server_time": time.time(),
+        }
+
+    def _accounts_list_payload(self) -> dict[str, Any]:
+        with self.lock:
+            online_names = {info["user"].lower() for info in self.clients.values()}
+        accounts = self.auth.list_accounts()
+        for acct in accounts:
+            acct["online"] = acct["username"].lower() in online_names
+        return {
+            "type": "accounts_list",
+            "accounts": accounts,
+            "server_time": time.time(),
+        }
+
+    def _push_accounts_to_staff(self) -> None:
+        payload = self._accounts_list_payload()
+        data = self._encode_line(payload)
+        with self.lock:
+            staff_socks = [
+                sock
+                for sock, info in self.clients.items()
+                if info.get("role") in ("admin", "moderator")
+            ]
+        for sock in staff_socks:
+            try:
+                sock.sendall(data)
+            except OSError:
+                pass
+
+    def _kick_user_socket(self, target_sock: socket.socket, reason: str) -> None:
+        self._send_tcp(target_sock, {"type": "kicked", "reason": reason})
+        self._remove_tcp_client(target_sock)
+
+    def _tcp_accept_loop(self) -> None:
+        assert self.tcp_sock is not None
+        while self.running:
+            try:
+                conn, addr = self.tcp_sock.accept()
+            except OSError:
+                break
+            t = threading.Thread(target=self._handle_tcp_client, args=(conn, addr), daemon=True)
+            t.start()
