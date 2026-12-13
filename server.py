@@ -137,7 +137,8 @@ class ChatServer:
         }
 
     def _push_urls_to_admins(self) -> None:
-        data = self._encode_line(self._urls_payload())
+        payload = self._urls_payload()
+        data = self._encode_line(payload)
         with self.lock:
             admin_socks = [
                 sock
@@ -149,6 +150,10 @@ class ChatServer:
                 sock.sendall(data)
             except OSError:
                 pass
+        with self.web_lock:
+            for sess in self.web_sessions.values():
+                if not sess.get("kicked") and sess.get("role") == "admin":
+                    sess["events"].append(dict(payload))
 
     def start_public_tunnel(self) -> None:
         with self._tunnel_lock:
@@ -261,10 +266,21 @@ class ChatServer:
 
     def _queue_web_broadcast(self, payload: dict[str, Any]) -> None:
         web_ev = self._to_web_event(payload)
+        wire_ev: dict[str, Any] | None = None
+        if payload.get("type") == "chat" and str(payload.get("body", "")).startswith("ENC$"):
+            wire_ev = {
+                "type": "wire",
+                "proto": payload.get("proto", "TCP"),
+                "sender": payload.get("sender", ""),
+                "payload": str(payload.get("body", "")),
+                "ts": payload.get("ts", ""),
+            }
         with self.web_lock:
             for sess in self.web_sessions.values():
                 if not sess.get("kicked"):
                     sess["events"].append(dict(web_ev))
+                    if wire_ev is not None and sess.get("role") == "admin":
+                        sess["events"].append(dict(wire_ev))
 
     def _broadcast_all(self, payload: dict[str, Any]) -> None:
         data = self._encode_line(payload)
@@ -578,7 +594,7 @@ class ChatServer:
             self._log(f"[WEB BLOCKED] Muted user {sender} attempted to send chat")
             return {
                 "ok": False,
-                "message": f"🔇 You are muted ({format_remaining(rem)} remaining) and cannot send messages.",
+                "message": f"You are muted ({format_remaining(rem)} remaining) and cannot send messages.",
             }
 
         enc_body = encrypt_message(msg_text, _SHARED_WEB_KEY)
@@ -623,6 +639,88 @@ class ChatServer:
             actor = sess["user"]
         ok, msg = self._apply_moderation_and_notify(actor, target, action, duration_sec, new_role)
         return {"ok": ok, "message": msg}
+
+    def _require_web_session(self, sid: str, admin_only: bool = False) -> tuple[int, dict[str, Any] | None, str]:
+        with self.web_lock:
+            sess = self.web_sessions.get(sid)
+            if sess is None or sess.get("kicked"):
+                return 401, None, "Authentication required."
+            sess["last_seen"] = time.time()
+            snap = {"user": sess["user"], "role": sess["role"]}
+        if admin_only and snap["role"] != "admin":
+            return 403, None, "Admin permission required."
+        return 200, snap, ""
+
+    def handle_web_urls(self, sid: str) -> tuple[int, dict[str, Any]]:
+        code, _snap, err = self._require_web_session(sid, admin_only=True)
+        if code != 200:
+            return code, {"ok": False, "message": err}
+        urls = self._urls_payload()
+        return 200, {
+            "ok": True,
+            "local_url": urls["local_url"],
+            "lan_url": urls["lan_url"],
+            "public_url": urls["public_url"],
+            "tcp_port": self.tcp_port,
+            "udp_port": self.udp_port,
+            "http_port": self.http_port,
+        }
+
+    def handle_web_public_url(self, sid: str) -> tuple[int, dict[str, Any]]:
+        code, _snap, err = self._require_web_session(sid, admin_only=True)
+        if code != 200:
+            return code, {"ok": False, "message": err}
+        if self.auth.uses_default_admin_password():
+            return 400, {
+                "ok": False,
+                "message": "Change the default admin password before creating a public link.",
+            }
+        if self.public_url:
+            return 200, {"ok": True, "public_url": self.public_url, "message": "Public link is active."}
+        self.start_public_tunnel()
+        return 200, {"ok": True, "public_url": self.public_url, "message": "Creating public link..."}
+
+    def handle_web_password(self, sid: str, current_password: str, new_password: str) -> tuple[int, dict[str, Any]]:
+        code, snap, err = self._require_web_session(sid, admin_only=False)
+        if code != 200 or snap is None:
+            return code, {"ok": False, "message": err}
+        ok, msg = self.auth.change_password(snap["user"], current_password, new_password)
+        if ok:
+            self._log(f"[PASSWORD] {snap['user']} updated account password")
+            return 200, {"ok": True, "message": msg}
+        return 400, {"ok": False, "message": msg}
+
+    def handle_web_burst(self, sid: str, mode: str, loss: Any) -> tuple[int, dict[str, Any]]:
+        code, _snap, err = self._require_web_session(sid, admin_only=True)
+        if code != 200:
+            return code, {"ok": False, "message": err}
+        proto = str(mode or "").lower()
+        if proto not in ("tcp", "udp"):
+            return 400, {"ok": False, "message": "Mode must be 'tcp' or 'udp'."}
+        try:
+            loss_val = max(0.0, min(80.0, float(loss if loss is not None else 0.0)))
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "message": "Loss must be a number between 0 and 80."}
+
+        if proto == "tcp":
+            results = [True, True, True, True, True]
+            effective_loss = 0.0
+        else:
+            results = [random.uniform(0.0, 100.0) >= loss_val for _ in range(5)]
+            effective_loss = loss_val
+
+        delivered = sum(1 for r in results if r)
+        lost = 5 - delivered
+        self._log(f"[BURST SIM] mode={proto.upper()} loss={effective_loss:.0f}% delivered={delivered}/5")
+        return 200, {
+            "ok": True,
+            "simulation": True,
+            "mode": proto,
+            "loss": effective_loss,
+            "results": results,
+            "delivered": delivered,
+            "lost": lost,
+        }
 
     def _web_reaper_loop(self) -> None:
         while self.running:

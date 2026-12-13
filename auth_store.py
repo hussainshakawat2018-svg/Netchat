@@ -134,6 +134,36 @@ class AuthStore:
 
             return True, "Login successful.", self._public_record(rec)
 
+    def uses_default_admin_password(self) -> bool:
+        with self.lock:
+            rec = self.accounts.get("admin")
+            if rec is None:
+                return False
+            actual = self._hash_password("admin123", rec["salt"])
+            return hmac.compare_digest(rec["password_hash"], actual)
+
+    def change_password(
+        self,
+        username: str,
+        current_password: str,
+        new_password: str,
+    ) -> tuple[bool, str]:
+        key = (username or "").strip().lower()
+        if not new_password or len(new_password) < 4:
+            return False, "New password must be at least 4 characters long."
+        with self.lock:
+            rec = self.accounts.get(key)
+            if rec is None:
+                return False, "Account not found."
+            actual = self._hash_password(current_password or "", rec["salt"])
+            if not hmac.compare_digest(rec["password_hash"], actual):
+                return False, "Current password is incorrect."
+            new_salt = secrets.token_hex(16)
+            rec["salt"] = new_salt
+            rec["password_hash"] = self._hash_password(new_password, new_salt)
+            self._save_locked()
+        return True, "Password updated successfully."
+
     def check_muted(self, username: str) -> tuple[bool, float]:
         key = (username or "").strip().lower()
         with self.lock:
