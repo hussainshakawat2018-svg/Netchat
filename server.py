@@ -56,12 +56,14 @@ class ChatServer:
         self.public_url = ""
 
         resolved_db = Path(db_path) if db_path else (Path(__file__).resolve().parent / "users_db.json")
+        self.sessions_path = resolved_db.parent / "sessions_db.json"
         self.auth = AuthStore(resolved_db)
 
         self.clients: dict[socket.socket, dict[str, Any]] = {}
         self.lock = threading.Lock()
         self.web_sessions: dict[str, dict[str, Any]] = {}
         self.web_lock = threading.Lock()
+        self.sessions_io_lock = threading.Lock()
         self.rooms_lock = threading.Lock()
         self.groups: dict[str, dict[str, Any]] = {}
         self.dm_pairs: dict[str, tuple[str, str]] = {}
@@ -78,6 +80,7 @@ class ChatServer:
         self._reaper_thread: threading.Thread | None = None
         self._tunnel_proc: subprocess.Popen | None = None
         self._tunnel_lock = threading.Lock()
+        self._load_web_sessions()
 
     def start(self) -> None:
         if self.running:
@@ -128,6 +131,7 @@ class ChatServer:
         with self.lock:
             client_sockets = list(self.clients.keys())
             self.clients.clear()
+        self._save_web_sessions()
         with self.web_lock:
             self.web_sessions.clear()
         for csock in client_sockets:
@@ -317,13 +321,75 @@ class ChatServer:
                     return sock
         return None
 
-    def _find_web_sid(self, username: str) -> str | None:
+    def _save_web_sessions(self) -> None:
+        with self.web_lock:
+            snapshot = {
+                sid: {
+                    "user": sess["user"],
+                    "role": sess["role"],
+                    "created_at": float(sess.get("created_at", time.time())),
+                    "joined_at": float(sess.get("joined_at", time.time())),
+                    "last_seen": float(sess.get("last_seen", time.time())),
+                }
+                for sid, sess in self.web_sessions.items()
+                if not sess.get("kicked")
+            }
+        with self.sessions_io_lock:
+            try:
+                self.sessions_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = self.sessions_path.with_suffix(".tmp")
+                tmp_path.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False), encoding="utf-8")
+                tmp_path.replace(self.sessions_path)
+            except OSError:
+                pass
+
+    def _load_web_sessions(self) -> None:
+        if not self.sessions_path.exists():
+            return
+        try:
+            raw = json.loads(self.sessions_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(raw, dict):
+            return
+        now = time.time()
+        acct_map = {a["username"].lower(): a for a in self.auth.list_accounts()}
+        loaded: dict[str, dict[str, Any]] = {}
+        for sid, entry in raw.items():
+            if not isinstance(sid, str) or not sid or not isinstance(entry, dict):
+                continue
+            last_seen = float(entry.get("last_seen", 0.0) or 0.0)
+            if now - last_seen > 86400.0:
+                continue
+            uname = str(entry.get("user", "")).strip()
+            acct = acct_map.get(uname.lower())
+            if acct is None or acct.get("banned") or float(acct.get("suspended_until", 0.0)) > now:
+                continue
+            loaded[sid] = {
+                "user": acct["username"],
+                "role": acct["role"],
+                "joined_at": float(entry.get("joined_at", now) or now),
+                "created_at": float(acct.get("created_at", now) or now),
+                "last_seen": last_seen,
+                "events": deque(maxlen=200),
+                "kicked": "",
+            }
+        if loaded:
+            with self.web_lock:
+                self.web_sessions.update(loaded)
+
+    def _find_web_sids(self, username: str) -> list[str]:
         key = username.strip().lower()
         with self.web_lock:
-            for sid, sess in self.web_sessions.items():
-                if not sess.get("kicked") and sess["user"].lower() == key:
-                    return sid
-        return None
+            return [
+                sid
+                for sid, sess in self.web_sessions.items()
+                if not sess.get("kicked") and sess["user"].lower() == key
+            ]
+
+    def _find_web_sid(self, username: str) -> str | None:
+        sids = self._find_web_sids(username)
+        return sids[0] if sids else None
 
     def _presence_payload(self) -> dict[str, Any]:
         combined: dict[str, dict[str, Any]] = {}
@@ -417,6 +483,7 @@ class ChatServer:
                 sess["events"].append({"type": "kicked", "reason": reason})
                 removed_user = sess["user"]
         if removed_user:
+            self._save_web_sessions()
             self._log(f"[WEB LEAVE] {removed_user} ({reason})")
             if self.running:
                 self._broadcast_all(self._presence_payload())
@@ -457,21 +524,22 @@ class ChatServer:
         )
         target_name = updated["username"]
         target_sock = self._find_client_sock(target_name)
-        target_sid = self._find_web_sid(target_name)
+        target_sids = self._find_web_sids(target_name)
 
         if action in ("ban", "suspend"):
             if target_sock is not None:
                 self._kick_user_socket(target_sock, result_msg)
-            if target_sid is not None:
+            for target_sid in target_sids:
                 self._kick_web_session(target_sid, result_msg)
         elif action in ("mute", "unmute"):
             if target_sock is not None:
                 self._send_tcp(target_sock, {"type": "mod_notice", "text": f"🛡️ {result_msg}"})
-            if target_sid is not None:
+            if target_sids:
                 with self.web_lock:
-                    sess = self.web_sessions.get(target_sid)
-                    if sess is not None and not sess.get("kicked"):
-                        sess["events"].append({"type": "mod_notice", "text": f"🛡️ {result_msg}"})
+                    for target_sid in target_sids:
+                        sess = self.web_sessions.get(target_sid)
+                        if sess is not None and not sess.get("kicked"):
+                            sess["events"].append({"type": "mod_notice", "text": f"🛡️ {result_msg}"})
             self._broadcast_all(self._presence_payload())
         elif action == "set_role":
             if target_sock is not None:
@@ -482,14 +550,16 @@ class ChatServer:
                     target_sock,
                     {"type": "role_updated", "role": updated["role"], "message": result_msg},
                 )
-            if target_sid is not None:
+            if target_sids:
                 with self.web_lock:
-                    sess = self.web_sessions.get(target_sid)
-                    if sess is not None and not sess.get("kicked"):
-                        sess["role"] = updated["role"]
-                        sess["events"].append(
-                            {"type": "role_updated", "role": updated["role"], "message": result_msg}
-                        )
+                    for target_sid in target_sids:
+                        sess = self.web_sessions.get(target_sid)
+                        if sess is not None and not sess.get("kicked"):
+                            sess["role"] = updated["role"]
+                            sess["events"].append(
+                                {"type": "role_updated", "role": updated["role"], "message": result_msg}
+                            )
+                self._save_web_sessions()
             self._broadcast_all(self._presence_payload())
 
         self._push_accounts_to_staff()
@@ -517,9 +587,6 @@ class ChatServer:
         old_sock = self._find_client_sock(canonical_user)
         if old_sock is not None:
             self._kick_user_socket(old_sock, "Logged in from web browser.")
-        old_sid = self._find_web_sid(canonical_user)
-        if old_sid is not None:
-            self._kick_web_session(old_sid, "Logged in from another browser tab.")
 
         sid = secrets.token_hex(16)
         now = time.time()
@@ -539,6 +606,7 @@ class ChatServer:
                 "events": initial_events,
                 "kicked": "",
             }
+        self._save_web_sessions()
 
         self._broadcast_all(self._presence_payload())
         self._broadcast_all(
@@ -566,6 +634,8 @@ class ChatServer:
             sess = self.web_sessions.pop(sid, None)
             if sess is not None and not sess.get("kicked"):
                 removed_user = sess["user"]
+        if sess is not None:
+            self._save_web_sessions()
         if removed_user:
             self._log(f"[WEB LEAVE] {removed_user}")
             if self.running:
@@ -595,6 +665,8 @@ class ChatServer:
         return {"ok": True, "events": events}
 
     def handle_web_session(self, sid: str) -> tuple[int, dict[str, Any]]:
+        if not sid:
+            return 401, {"ok": False, "message": "Session expired or invalid."}
         with self.web_lock:
             sess = self.web_sessions.get(sid)
             if sess is None or sess.get("kicked"):
@@ -1070,13 +1142,17 @@ class ChatServer:
             time.sleep(5.0)
             now = time.time()
             expired_users: list[str] = []
+            removed_any = False
             with self.web_lock:
                 for sid in list(self.web_sessions.keys()):
                     sess = self.web_sessions[sid]
-                    if now - float(sess["last_seen"]) > 3600.0:
+                    if now - float(sess["last_seen"]) > 86400.0:
                         self.web_sessions.pop(sid, None)
+                        removed_any = True
                         if not sess.get("kicked"):
                             expired_users.append(sess["user"])
+            if removed_any:
+                self._save_web_sessions()
             for uname in expired_users:
                 self._log(f"[WEB TIMEOUT] {uname}")
                 if self.running:

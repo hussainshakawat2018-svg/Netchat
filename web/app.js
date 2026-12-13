@@ -232,8 +232,17 @@
 
   async function api(path, body) {
     const opts = body
-      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
-      : {};
+      ? {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        }
+      : {
+          credentials: "same-origin",
+          cache: "no-store"
+        };
     const resp = await fetch(path, opts);
     const data = await resp.json();
     data._httpStatus = resp.status;
@@ -1246,16 +1255,21 @@
 
   async function restoreSessionOnLoad() {
     const stored = loadStoredSession();
-    if (!stored.sid) return;
-    el.authScreen.classList.add("hidden");
+    const hadSid = Boolean(stored.sid);
+    if (hadSid) {
+      el.authScreen.classList.add("hidden");
+    }
+    const url = hadSid ? `/api/session?sid=${encodeURIComponent(stored.sid)}` : "/api/session";
     try {
-      const res = await api(`/api/session?sid=${encodeURIComponent(stored.sid)}`);
+      const res = await api(url);
       if (res && res.ok) {
         await enterSession(res, stored.room, stored.view);
         return;
       }
+      if (res && res._httpStatus === 401 && hadSid) {
+        clearStoredSession(stored.sid);
+      }
     } catch (_err) {}
-    clearStoredSession(stored.sid);
     el.authScreen.classList.remove("hidden");
   }
 

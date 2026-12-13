@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -38,12 +39,32 @@ class WebBridge:
             def log_message(self, format: str, *args: Any) -> None:
                 return
 
-            def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+            def _get_cookie_sid(self) -> str:
+                raw_cookie = self.headers.get("Cookie", "")
+                if not raw_cookie:
+                    return ""
+                cookie = SimpleCookie()
+                try:
+                    cookie.load(raw_cookie)
+                except CookieError:
+                    return ""
+                morsel = cookie.get("netchat_sid")
+                return morsel.value if morsel is not None else ""
+
+            def _send_json(
+                self,
+                code: int,
+                payload: dict[str, Any],
+                extra_headers: dict[str, str] | None = None,
+            ) -> None:
                 raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
+                if extra_headers:
+                    for hk, hv in extra_headers.items():
+                        self.send_header(hk, hv)
                 self.end_headers()
                 self.wfile.write(raw)
 
@@ -82,8 +103,14 @@ class WebBridge:
                 if parsed.path == "/api/poll":
                     self._send_json(200, bridge.chat_server.handle_web_poll(sid))
                 elif parsed.path == "/api/session":
-                    code, payload = bridge.chat_server.handle_web_session(sid)
-                    self._send_json(code, payload)
+                    effective_sid = sid or self._get_cookie_sid()
+                    code, payload = bridge.chat_server.handle_web_session(effective_sid)
+                    hdrs = None
+                    if code == 200 and effective_sid:
+                        hdrs = {
+                            "Set-Cookie": f"netchat_sid={effective_sid}; Path=/; SameSite=Lax; Max-Age=86400"
+                        }
+                    self._send_json(code, payload, hdrs)
                 elif parsed.path == "/api/accounts":
                     self._send_json(200, bridge.chat_server.handle_web_accounts(sid))
                 elif parsed.path == "/api/urls":
@@ -117,10 +144,20 @@ class WebBridge:
                         str(data.get("password", "")),
                         ip,
                     )
-                    self._send_json(200, res)
+                    hdrs = None
+                    if res.get("ok") and res.get("sid"):
+                        hdrs = {
+                            "Set-Cookie": f"netchat_sid={res['sid']}; Path=/; SameSite=Lax; Max-Age=86400"
+                        }
+                    self._send_json(200, res, hdrs)
                 elif parsed.path == "/api/logout":
-                    res = bridge.chat_server.handle_web_logout(str(data.get("sid", "")))
-                    self._send_json(200, res)
+                    logout_sid = str(data.get("sid", "")) or self._get_cookie_sid()
+                    res = bridge.chat_server.handle_web_logout(logout_sid)
+                    self._send_json(
+                        200,
+                        res,
+                        {"Set-Cookie": "netchat_sid=; Path=/; SameSite=Lax; Max-Age=0"},
+                    )
                 elif parsed.path == "/api/chat":
                     code, res = bridge.chat_server.handle_web_chat(
                         str(data.get("sid", "")),

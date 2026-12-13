@@ -322,14 +322,15 @@ def test_auth_moderation_and_protocols() -> None:
 
             base_url = f"http://127.0.0.1:{srv.http_port}"
 
-            def http_get_raw(path: str) -> tuple[int, dict[str, str], str]:
+            def http_get_raw(path: str, headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], str]:
+                req = urllib.request.Request(base_url + path, headers=headers or {}, method="GET")
                 try:
-                    with urllib.request.urlopen(base_url + path, timeout=3.0) as resp:
+                    with urllib.request.urlopen(req, timeout=3.0) as resp:
                         return resp.status, dict(resp.headers.items()), resp.read().decode("utf-8")
                 except urllib.error.HTTPError as err:
                     return err.code, dict(err.headers.items()), err.read().decode("utf-8")
 
-            def http_post_raw(path: str, payload: dict) -> tuple[int, dict]:
+            def http_post_full(path: str, payload: dict) -> tuple[int, dict[str, str], dict]:
                 req = urllib.request.Request(
                     base_url + path,
                     data=json.dumps(payload).encode("utf-8"),
@@ -338,9 +339,13 @@ def test_auth_moderation_and_protocols() -> None:
                 )
                 try:
                     with urllib.request.urlopen(req, timeout=3.0) as resp:
-                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                        return resp.status, dict(resp.headers.items()), json.loads(resp.read().decode("utf-8"))
                 except urllib.error.HTTPError as err:
-                    return err.code, json.loads(err.read().decode("utf-8"))
+                    return err.code, dict(err.headers.items()), json.loads(err.read().decode("utf-8"))
+
+            def http_post_raw(path: str, payload: dict) -> tuple[int, dict]:
+                st, _hdrs, body = http_post_full(path, payload)
+                return st, body
 
             def http_get(path: str) -> tuple[int, str]:
                 st, _hdrs, body = http_get_raw(path)
@@ -412,9 +417,21 @@ def test_auth_moderation_and_protocols() -> None:
             old_sess_code, _sh, old_sess_raw = http_get_raw(f"/api/session?sid={wsid}")
             assert old_sess_code == 401 and json.loads(old_sess_raw)["ok"] is False
             assert http_post("/api/login", {"user": "webuser", "password": "web123"})["ok"] is False
-            relogin = http_post("/api/login", {"user": "webuser", "password": "web456"})
-            assert relogin["ok"] is True
+            relogin_code, relogin_hdrs, relogin = http_post_full("/api/login", {"user": "webuser", "password": "web456"})
+            assert relogin_code == 200 and relogin["ok"] is True
             wsid = relogin["sid"]
+            set_cookie_val = relogin_hdrs.get("Set-Cookie", "")
+            assert f"netchat_sid={wsid}" in set_cookie_val
+
+            cookie_code, _ch, cookie_raw = http_get_raw("/api/session", headers={"Cookie": f"netchat_sid={wsid}"})
+            cookie_sess = json.loads(cookie_raw)
+            assert cookie_code == 200 and cookie_sess["ok"] is True and cookie_sess["user"] == "webuser"
+
+            wlogin_mobile = http_post("/api/login", {"user": "webuser", "password": "web456"})
+            assert wlogin_mobile["ok"] is True and wlogin_mobile["sid"] != wsid
+            wsid_mobile = wlogin_mobile["sid"]
+            assert http_get_raw(f"/api/session?sid={wsid}")[0] == 200
+            assert http_get_raw(f"/api/session?sid={wsid_mobile}")[0] == 200
 
             sess_u_code, _suh, sess_u_raw = http_get_raw(f"/api/session?sid={wsid}")
             sess_u = json.loads(sess_u_raw)
@@ -520,6 +537,10 @@ def test_auth_moderation_and_protocols() -> None:
             poll_after_ban = json.loads(poll_after_ban_raw)
             assert any(ev.get("type") == "kicked" for ev in poll_after_ban["events"])
 
+            _, poll_mobile_ban_raw = http_get(f"/api/poll?sid={wsid_mobile}")
+            poll_mobile_ban = json.loads(poll_mobile_ban_raw)
+            assert any(ev.get("type") == "kicked" for ev in poll_mobile_ban["events"])
+
             wlogin_blocked = http_post("/api/login", {"user": "webuser", "password": "web456"})
             assert wlogin_blocked["ok"] is False and "banned" in wlogin_blocked["message"].lower()
 
@@ -528,6 +549,21 @@ def test_auth_moderation_and_protocols() -> None:
             for cl in (c_admin, c_mod, c_reg, c_charlie, c_dave):
                 cl.close()
             srv.stop()
+
+        srv2 = ChatServer(host="127.0.0.1", tcp_port=0, udp_port=0, http_port=0, db_path=db_file)
+        srv2.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{srv2.http_port}/api/session?sid={asid}", timeout=3.0) as resp2:
+                r2_data = json.loads(resp2.read().decode("utf-8"))
+                assert resp2.status == 200 and r2_data["ok"] is True and r2_data["user"] == "admin"
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{srv2.http_port}/api/session?sid={wsid}", timeout=3.0)
+                raise AssertionError("Banned session should not survive restart")
+            except urllib.error.HTTPError as err2:
+                assert err2.code == 401
+            print("[PASS] 4. Web session persistence across server restart (active kept, banned excluded)")
+        finally:
+            srv2.stop()
 
 
 if __name__ == "__main__":
