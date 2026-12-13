@@ -380,3 +380,144 @@ class ChatServer:
                     }
                 )
                 self._push_accounts_to_staff()
+
+    def _udp_receive_loop(self) -> None:
+        assert self.udp_sock is not None
+        while self.running:
+            try:
+                raw, addr = self.udp_sock.recvfrom(65535)
+            except OSError:
+                break
+
+            try:
+                msg = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+
+            mtype = msg.get("type")
+            user = msg.get("user")
+            token = msg.get("token")
+            if not user or not token:
+                continue
+
+            if mtype == "udp_hello":
+                matched = False
+                canonical_user = str(user)
+                with self.lock:
+                    for info in self.clients.values():
+                        if info["user"].lower() == str(user).lower() and info["udp_token"] == token:
+                            info["udp_addr"] = addr
+                            canonical_user = info["user"]
+                            matched = True
+                            break
+                if matched:
+                    ack = json.dumps({"type": "udp_ack", "user": canonical_user}, ensure_ascii=False).encode("utf-8")
+                    try:
+                        self.udp_sock.sendto(ack, addr)
+                    except OSError:
+                        pass
+
+            elif mtype == "chat":
+                sender_name = ""
+                sender_role = "user"
+                with self.lock:
+                    sender_exists = False
+                    for info in self.clients.values():
+                        if info["user"].lower() == str(user).lower() and info["udp_token"] == token:
+                            info["udp_addr"] = addr
+                            sender_name = info["user"]
+                            sender_role = info["role"]
+                            sender_exists = True
+                            break
+                    udp_targets = [
+                        info["udp_addr"]
+                        for info in self.clients.values()
+                        if info["udp_addr"] is not None
+                    ]
+
+                if not sender_exists:
+                    continue
+
+                is_muted, rem = self.auth.check_muted(sender_name)
+                if is_muted:
+                    muted_pkt = json.dumps(
+                        {
+                            "type": "mod_notice",
+                            "text": f"🔇 You are muted ({format_remaining(rem)} remaining) and cannot send messages.",
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    try:
+                        self.udp_sock.sendto(muted_pkt, addr)
+                    except OSError:
+                        pass
+                    continue
+
+                try:
+                    drop_rate = max(0.0, min(95.0, float(msg.get("drop_rate", 0))))
+                except (TypeError, ValueError):
+                    drop_rate = 0.0
+
+                if drop_rate > 0 and random.uniform(0, 100) < drop_rate:
+                    seq = msg.get("seq")
+                    print(f"[UDP DROP] Simulated packet drop seq={seq} from {sender_name} ({drop_rate:.0f}%)")
+                    notice = json.dumps(
+                        {
+                            "type": "udp_dropped",
+                            "seq": seq,
+                            "drop_rate": drop_rate,
+                            "ts": time.strftime("%H:%M:%S"),
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    try:
+                        self.udp_sock.sendto(notice, addr)
+                    except OSError:
+                        pass
+                    continue
+
+                out_packet = json.dumps(
+                    {
+                        "type": "chat",
+                        "proto": "UDP",
+                        "sender": sender_name,
+                        "role": sender_role,
+                        "enc": bool(msg.get("enc")),
+                        "body": msg.get("body", ""),
+                        "seq": msg.get("seq"),
+                        "ts": time.strftime("%H:%M:%S"),
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                for target_addr in udp_targets:
+                    try:
+                        self.udp_sock.sendto(out_packet, target_addr)
+                    except OSError:
+                        pass
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="NetChat Suite Dual TCP/UDP Server")
+    parser.add_argument("--host", default="0.0.0.0", help="Bind IP address (default: 0.0.0.0)")
+    parser.add_argument("--tcp-port", type=int, default=5000, help="TCP port (default: 5000)")
+    parser.add_argument("--udp-port", type=int, default=5001, help="UDP port (default: 5001)")
+    parser.add_argument("--db", default="", help="Path to user accounts JSON database")
+    args = parser.parse_args()
+
+    server = ChatServer(
+        host=args.host,
+        tcp_port=args.tcp_port,
+        udp_port=args.udp_port,
+        db_path=args.db or None,
+    )
+    server.start()
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        print("\n[SERVER] Shutting down...")
+        server.stop()
+
+
+if __name__ == "__main__":
+    main()
