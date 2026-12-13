@@ -9,9 +9,14 @@
     createdAt: 0,
     sessionStartedAt: 0,
     activeView: "chat",
+    activeRoom: "lab",
     protoMode: "tcp",
     onlineUsers: [],
     accounts: [],
+    allUsers: [],
+    dms: [],
+    groups: [],
+    unread: {},
     selectedPerson: "",
     pendingBanTarget: "",
     pollTimer: null,
@@ -53,6 +58,15 @@
     mySinceLine: document.getElementById("mySinceLine"),
     onlineList: document.getElementById("onlineList"),
 
+    toggleGroupFormBtn: document.getElementById("toggleGroupFormBtn"),
+    createGroupForm: document.getElementById("createGroupForm"),
+    groupNameInput: document.getElementById("groupNameInput"),
+    groupMemberChips: document.getElementById("groupMemberChips"),
+    groupCreateStatus: document.getElementById("groupCreateStatus"),
+    cancelGroupBtn: document.getElementById("cancelGroupBtn"),
+    roomsList: document.getElementById("roomsList"),
+    dmUsersList: document.getElementById("dmUsersList"),
+
     modPanel: document.getElementById("modPanel"),
     modUserSelect: document.getElementById("modUserSelect"),
     modDurSelect: document.getElementById("modDurSelect"),
@@ -60,6 +74,14 @@
     modUnsuspendBtn: document.getElementById("modUnsuspendBtn"),
     modStatus: document.getElementById("modStatus"),
     chatLogoutBtn: document.getElementById("chatLogoutBtn"),
+
+    roomTitle: document.getElementById("roomTitle"),
+    roomSubtitle: document.getElementById("roomSubtitle"),
+    groupActionsBar: document.getElementById("groupActionsBar"),
+    groupAddSelect: document.getElementById("groupAddSelect"),
+    groupAddBtn: document.getElementById("groupAddBtn"),
+    groupLeaveBtn: document.getElementById("groupLeaveBtn"),
+    groupActionStatus: document.getElementById("groupActionStatus"),
 
     connBadge: document.getElementById("connBadge"),
     msgList: document.getElementById("msgList"),
@@ -122,6 +144,11 @@
     return "Member";
   }
 
+  function dmRoomFor(peer) {
+    const pair = [state.user.trim().toLowerCase(), peer.trim().toLowerCase()].sort();
+    return `dm:${pair[0]}:${pair[1]}`;
+  }
+
   function setStatus(node, msg, kind) {
     node.textContent = msg;
     node.className = kind === "ok" ? "ok-text" : (kind === "err" ? "err-text" : "muted");
@@ -153,6 +180,13 @@
     return node.scrollHeight - node.scrollTop - node.clientHeight < 60;
   }
 
+  function clearMessagesPane() {
+    el.msgList.textContent = "";
+    const spacer = document.createElement("div");
+    spacer.className = "msg-spacer";
+    el.msgList.appendChild(spacer);
+  }
+
   function appendChatBubble(sender, role, text, mine, animate) {
     const stick = isNearBottom(el.msgList);
     const item = document.createElement("div");
@@ -178,10 +212,10 @@
     }
   }
 
-  function appendSystemPill(text, isWarn) {
+  function appendSystemPill(text, isWarn, animate) {
     const stick = isNearBottom(el.msgList);
     const pill = document.createElement("div");
-    pill.className = "sys-pill in" + (isWarn ? " warn" : "");
+    pill.className = "sys-pill" + (animate ? " in" : "") + (isWarn ? " warn" : "");
     pill.textContent = text;
     el.msgList.appendChild(pill);
     while (el.msgList.children.length > 501) {
@@ -208,21 +242,21 @@
     }
   }
 
-  function buildPersonRow(uname, subText, selectable, isSelected) {
+  function buildPersonRow(key, avatarText, titleText, subText, selectable, isSelected, unreadCount) {
     const row = document.createElement("div");
     row.className = "person-row" + (selectable ? " selectable" : "") + (isSelected ? " selected" : "");
-    row.dataset.user = uname;
+    row.dataset.user = key;
 
     const av = document.createElement("span");
     av.className = "av";
-    av.textContent = uname.slice(0, 1).toUpperCase();
+    av.textContent = avatarText.slice(0, 1).toUpperCase();
 
     const meta = document.createElement("div");
     meta.className = "person-meta";
 
     const nameDiv = document.createElement("div");
     nameDiv.className = "person-name";
-    nameDiv.textContent = uname;
+    nameDiv.textContent = titleText;
 
     const subDiv = document.createElement("div");
     subDiv.className = "muted";
@@ -232,11 +266,213 @@
     meta.appendChild(subDiv);
     row.appendChild(av);
     row.appendChild(meta);
+
+    const badge = document.createElement("span");
+    badge.className = "unread-badge" + (unreadCount > 0 ? "" : " hidden");
+    badge.textContent = String(unreadCount || 0);
+    row.appendChild(badge);
     return row;
   }
 
+  function updateRow(row, titleText, subText, isSelected, unreadCount) {
+    row.classList.toggle("selected", Boolean(isSelected));
+    row.querySelector(".person-name").textContent = titleText;
+    row.querySelector(".muted").textContent = subText;
+    const badge = row.querySelector(".unread-badge");
+    if (badge) {
+      badge.textContent = String(unreadCount || 0);
+      badge.classList.toggle("hidden", !(unreadCount > 0));
+    }
+  }
+
+  function renderRoomsAndDms() {
+    const existingRooms = new Map();
+    for (const child of Array.from(el.roomsList.children)) {
+      if (child.dataset && child.dataset.room) {
+        existingRooms.set(child.dataset.room, child);
+      }
+    }
+
+    const desiredRooms = [
+      { id: "lab", avatar: "L", title: "Lab room", sub: "Public channel" }
+    ];
+    for (const g of state.groups) {
+      desiredRooms.push({
+        id: g.id,
+        avatar: g.name,
+        title: g.name,
+        sub: `${g.member_count} members`
+      });
+    }
+
+    const validRoomIds = new Set();
+    for (const r of desiredRooms) {
+      validRoomIds.add(r.id);
+      const isSel = state.activeRoom === r.id;
+      const unread = state.unread[r.id] || 0;
+      let row = existingRooms.get(r.id);
+      if (!row) {
+        row = buildPersonRow(r.id, r.avatar, r.title, r.sub, true, isSel, unread);
+        row.dataset.room = r.id;
+        row.addEventListener("click", () => switchRoom(r.id));
+        el.roomsList.appendChild(row);
+      } else {
+        updateRow(row, r.title, r.sub, isSel, unread);
+      }
+    }
+    for (const [rid, node] of existingRooms.entries()) {
+      if (!validRoomIds.has(rid)) {
+        node.remove();
+      }
+    }
+
+    const existingDms = new Map();
+    for (const child of Array.from(el.dmUsersList.children)) {
+      if (child.dataset && child.dataset.room) {
+        existingDms.set(child.dataset.room, child);
+      }
+    }
+
+    const validDmIds = new Set();
+    for (const u of state.allUsers) {
+      const rid = dmRoomFor(u.username);
+      validDmIds.add(rid);
+      const isSel = state.activeRoom === rid;
+      const unread = state.unread[rid] || 0;
+      const subText = `${roleLabel(u.role)} · ${u.online ? "online" : "offline"}`;
+      let row = existingDms.get(rid);
+      if (!row) {
+        row = buildPersonRow(rid, u.username, u.username, subText, true, isSel, unread);
+        row.dataset.room = rid;
+        row.addEventListener("click", () => switchRoom(rid));
+        el.dmUsersList.appendChild(row);
+      } else {
+        updateRow(row, u.username, subText, isSel, unread);
+      }
+    }
+    for (const [rid, node] of existingDms.entries()) {
+      if (!validDmIds.has(rid)) {
+        node.remove();
+      }
+    }
+
+    renderRoomHeader();
+    renderGroupMemberChips();
+  }
+
+  function renderRoomHeader() {
+    const rid = state.activeRoom;
+    el.groupActionsBar.classList.add("hidden");
+    setStatus(el.groupActionStatus, "", "muted");
+
+    if (rid === "lab") {
+      el.roomTitle.textContent = "Lab room";
+      el.roomSubtitle.textContent = "Public network room";
+      el.chatInput.placeholder = "Message Lab room";
+      return;
+    }
+
+    if (rid.startsWith("dm:")) {
+      const parts = rid.split(":");
+      const peerKey = parts[1] === state.user.toLowerCase() ? parts[2] : parts[1];
+      const found = state.allUsers.find((u) => u.username.toLowerCase() === peerKey);
+      const peerName = found ? found.username : peerKey;
+      const peerStatus = found && found.online ? "online" : "offline";
+      el.roomTitle.textContent = peerName;
+      el.roomSubtitle.textContent = `Private direct message · ${peerStatus}`;
+      el.chatInput.placeholder = `Message ${peerName} privately`;
+      return;
+    }
+
+    if (rid.startsWith("grp:")) {
+      const grp = state.groups.find((g) => g.id === rid);
+      if (!grp) {
+        switchRoom("lab");
+        return;
+      }
+      el.roomTitle.textContent = grp.name;
+      el.roomSubtitle.textContent = `Group · ${grp.members.join(", ")}`;
+      el.chatInput.placeholder = `Message ${grp.name}`;
+      el.groupActionsBar.classList.remove("hidden");
+
+      const nonMembers = state.allUsers.filter(
+        (u) => !grp.members.some((m) => m.toLowerCase() === u.username.toLowerCase())
+      );
+      el.groupAddSelect.textContent = "";
+      if (!nonMembers.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "All users are in this group";
+        el.groupAddSelect.appendChild(opt);
+        el.groupAddBtn.disabled = true;
+      } else {
+        el.groupAddBtn.disabled = false;
+        for (const nm of nonMembers) {
+          const opt = document.createElement("option");
+          opt.value = nm.username;
+          opt.textContent = nm.online ? `${nm.username} (online)` : nm.username;
+          el.groupAddSelect.appendChild(opt);
+        }
+      }
+    }
+  }
+
+  function renderGroupMemberChips() {
+    if (el.createGroupForm.classList.contains("hidden")) return;
+    const prevChecked = new Set(
+      Array.from(el.groupMemberChips.querySelectorAll("input:checked")).map((i) => i.value)
+    );
+    el.groupMemberChips.textContent = "";
+    for (const u of state.allUsers) {
+      const lbl = document.createElement("label");
+      lbl.className = "member-chip";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = u.username;
+      cb.checked = prevChecked.has(u.username);
+      const span = document.createElement("span");
+      span.textContent = u.online ? `${u.username} (online)` : u.username;
+      lbl.appendChild(cb);
+      lbl.appendChild(span);
+      el.groupMemberChips.appendChild(lbl);
+    }
+  }
+
+  async function switchRoom(roomId) {
+    state.activeRoom = roomId;
+    state.unread[roomId] = 0;
+    renderRoomsAndDms();
+    clearMessagesPane();
+    if (!state.sid) return;
+    const res = await api(`/api/room/messages?sid=${encodeURIComponent(state.sid)}&room=${encodeURIComponent(roomId)}`);
+    if (!res.ok) {
+      appendSystemPill(res.message || "Could not load room history.", true, false);
+      return;
+    }
+    if (state.activeRoom !== roomId) return;
+    clearMessagesPane();
+    for (const ev of res.messages || []) {
+      if (ev.type === "chat") {
+        const mine = ev.sender.toLowerCase() === state.user.toLowerCase();
+        appendChatBubble(ev.sender, ev.role, ev.body, mine, false);
+      } else if (ev.type === "system") {
+        appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", false);
+      }
+    }
+    el.msgList.scrollTop = el.msgList.scrollHeight;
+  }
+
+  async function refreshRooms() {
+    if (!state.sid) return;
+    const res = await api(`/api/rooms?sid=${encodeURIComponent(state.sid)}`);
+    if (!res.ok) return;
+    state.allUsers = res.users || [];
+    state.dms = res.dms || [];
+    state.groups = res.groups || [];
+    renderRoomsAndDms();
+  }
+
   function renderOnlineList() {
-    const now = Date.now() / 1000 + state.serverOffset;
     const existing = new Map();
     for (const child of Array.from(el.onlineList.children)) {
       if (child.dataset && child.dataset.user) {
@@ -254,17 +490,20 @@
         mutedMe = true;
       }
 
+      const isSelf = uname.toLowerCase() === state.user.toLowerCase();
       const subParts = [roleLabel(u.role)];
       if (u.muted) subParts.push("Muted");
       const subText = subParts.join(" · ");
 
       let row = existing.get(uname);
       if (!row) {
-        row = buildPersonRow(uname, subText, false, false);
+        row = buildPersonRow(uname, uname, uname, subText, !isSelf, false, 0);
+        if (!isSelf) {
+          row.addEventListener("click", () => switchRoom(dmRoomFor(uname)));
+        }
         el.onlineList.appendChild(row);
       } else {
-        row.querySelector(".person-name").textContent = uname;
-        row.querySelector(".muted").textContent = subText;
+        updateRow(row, uname, subText, false, 0);
       }
     }
 
@@ -355,7 +594,7 @@
       const isSel = uname === state.selectedPerson;
       let row = existing.get(uname);
       if (!row) {
-        row = buildPersonRow(uname, subText, true, isSel);
+        row = buildPersonRow(uname, uname, uname, subText, true, isSel, 0);
         row.addEventListener("click", () => {
           state.selectedPerson = uname;
           state.pendingBanTarget = "";
@@ -364,8 +603,7 @@
         });
         el.peopleList.appendChild(row);
       } else {
-        row.classList.toggle("selected", isSel);
-        row.querySelector(".muted").textContent = subText;
+        updateRow(row, uname, subText, isSel, 0);
       }
     }
 
@@ -499,8 +737,13 @@
     state.sid = "";
     state.user = "";
     state.role = "user";
+    state.activeRoom = "lab";
     state.onlineUsers = [];
     state.accounts = [];
+    state.allUsers = [];
+    state.dms = [];
+    state.groups = [];
+    state.unread = {};
     state.selectedPerson = "";
     state.pendingBanTarget = "";
     if (state.pollTimer) {
@@ -511,6 +754,7 @@
       clearInterval(state.uiTimer);
       state.uiTimer = null;
     }
+    el.createGroupForm.classList.add("hidden");
     el.appShell.classList.add("hidden");
     el.authScreen.classList.remove("hidden");
     setActiveView("chat");
@@ -525,6 +769,7 @@
         resetToAuth(res.message || "Session expired.", true);
         return;
       }
+      let needRoomsRefresh = false;
       for (const ev of res.events || []) {
         if (ev.type === "presence") {
           state.onlineUsers = ev.users || [];
@@ -532,17 +777,29 @@
             state.serverOffset = ev.server_time - Date.now() / 1000;
           }
           renderOnlineList();
+          needRoomsRefresh = true;
+        } else if (ev.type === "rooms_updated") {
+          needRoomsRefresh = true;
         } else if (ev.type === "chat") {
-          const mine = ev.sender.toLowerCase() === state.user.toLowerCase();
-          appendChatBubble(ev.sender, ev.role, ev.body, mine, true);
+          const evRoom = ev.room || "lab";
+          if (evRoom === state.activeRoom) {
+            const mine = ev.sender.toLowerCase() === state.user.toLowerCase();
+            appendChatBubble(ev.sender, ev.role, ev.body, mine, true);
+          } else {
+            state.unread[evRoom] = (state.unread[evRoom] || 0) + 1;
+            renderRoomsAndDms();
+          }
         } else if (ev.type === "system") {
-          appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod");
+          const evRoom = ev.room || "lab";
+          if (evRoom === state.activeRoom) {
+            appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", true);
+          }
         } else if (ev.type === "mod_notice") {
-          appendSystemPill(ev.text || "", true);
+          appendSystemPill(ev.text || "", true, true);
         } else if (ev.type === "role_updated") {
           state.role = ev.role || "user";
           applyRoleUI();
-          appendSystemPill(ev.message || "Your role was updated.", true);
+          appendSystemPill(ev.message || "Your role was updated.", true, true);
         } else if (ev.type === "accounts_list") {
           refreshAccounts();
         } else if (ev.type === "server_log_history") {
@@ -568,6 +825,9 @@
           resetToAuth(`Disconnected: ${ev.reason || "Removed by moderation."}`, true);
           return;
         }
+      }
+      if (needRoomsRefresh) {
+        refreshRooms();
       }
     } catch (_err) {
       el.connBadge.textContent = "Reconnecting...";
@@ -620,11 +880,10 @@
     state.createdAt = res.created_at || 0;
     state.sessionStartedAt = Date.now() / 1000;
     state.activeView = "chat";
+    state.activeRoom = "lab";
+    state.unread = {};
 
-    el.msgList.textContent = "";
-    const spacer = document.createElement("div");
-    spacer.className = "msg-spacer";
-    el.msgList.appendChild(spacer);
+    clearMessagesPane();
     el.liveLogBox.textContent = "";
     state.logLines = 0;
 
@@ -635,6 +894,8 @@
     applyRoleUI();
 
     await pollOnce();
+    await switchRoom("lab");
+    await refreshRooms();
     state.pollTimer = setInterval(pollOnce, 800);
     state.uiTimer = setInterval(() => {
       renderOnlineList();
@@ -660,14 +921,69 @@
   el.tabChatView.addEventListener("click", () => setActiveView("chat"));
   el.tabConsoleView.addEventListener("click", () => setActiveView("console"));
 
+  el.toggleGroupFormBtn.addEventListener("click", async () => {
+    const opening = el.createGroupForm.classList.contains("hidden");
+    el.createGroupForm.classList.toggle("hidden", !opening);
+    setStatus(el.groupCreateStatus, "", "muted");
+    if (opening) {
+      el.groupNameInput.value = "";
+      await refreshRooms();
+      renderGroupMemberChips();
+      el.groupNameInput.focus();
+    }
+  });
+
+  el.cancelGroupBtn.addEventListener("click", () => {
+    el.createGroupForm.classList.add("hidden");
+  });
+
+  el.createGroupForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const gname = el.groupNameInput.value.trim();
+    if (gname.length < 2) {
+      setStatus(el.groupCreateStatus, "Group name must be at least 2 characters.", "err");
+      return;
+    }
+    const members = Array.from(el.groupMemberChips.querySelectorAll("input:checked")).map((c) => c.value);
+    const res = await api("/api/groups", { sid: state.sid, name: gname, members });
+    if (!res.ok) {
+      setStatus(el.groupCreateStatus, res.message || "Could not create group.", "err");
+      return;
+    }
+    el.createGroupForm.classList.add("hidden");
+    await refreshRooms();
+    if (res.group && res.group.id) {
+      await switchRoom(res.group.id);
+    }
+  });
+
+  el.groupAddBtn.addEventListener("click", async () => {
+    const target = el.groupAddSelect.value;
+    if (!target || !state.activeRoom.startsWith("grp:")) return;
+    const res = await api("/api/groups/add", { sid: state.sid, room: state.activeRoom, user: target });
+    setStatus(el.groupActionStatus, res.message || "", res.ok ? "ok" : "err");
+    await refreshRooms();
+  });
+
+  el.groupLeaveBtn.addEventListener("click", async () => {
+    if (!state.activeRoom.startsWith("grp:")) return;
+    const res = await api("/api/groups/leave", { sid: state.sid, room: state.activeRoom });
+    if (res.ok) {
+      await refreshRooms();
+      await switchRoom("lab");
+    } else {
+      setStatus(el.groupActionStatus, res.message || "Could not leave group.", "err");
+    }
+  });
+
   el.chatForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = el.chatInput.value.trim();
     if (!text || !state.sid) return;
     el.chatInput.value = "";
-    const res = await api("/api/chat", { sid: state.sid, text });
+    const res = await api("/api/chat", { sid: state.sid, text, room: state.activeRoom });
     if (!res.ok && res.message) {
-      appendSystemPill(res.message, true);
+      appendSystemPill(res.message, true, true);
     }
   });
 

@@ -233,10 +233,76 @@ select:focus-visible{
 .online-list{
   display:flex;
   flex-direction:column;
-  gap:10px;
-  max-height:260px;
+  gap:8px;
+  max-height:190px;
   overflow-y:auto;
 }
+
+.rooms-list{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  max-height:180px;
+  overflow-y:auto;
+}
+
+.unread-badge{
+  min-width:22px;
+  height:22px;
+  padding:0 7px;
+  border-radius:var(--r-pill);
+  background:var(--primary);
+  color:#FFFFFF;
+  font-size:12px;
+  font-weight:700;
+  display:grid;
+  place-items:center;
+  flex:none;
+}
+
+.group-form{
+  padding:12px;
+  border-radius:20px;
+  background:rgba(0,0,0,.22);
+  border:1px solid rgba(255,255,255,.14);
+}
+
+.chip-wrap{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+  max-height:110px;
+  overflow-y:auto;
+}
+
+.member-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  min-height:36px;
+  padding:0 12px;
+  border-radius:var(--r-pill);
+  background:rgba(255,255,255,.1);
+  cursor:pointer;
+  font-size:13px;
+}
+.member-chip input{
+  width:auto;
+  min-height:auto;
+  padding:0;
+  accent-color:var(--primary);
+}
+
+.group-bar{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+  padding:8px 12px;
+  border-radius:20px;
+  background:rgba(255,255,255,.07);
+}
+.group-bar select{flex:1;min-width:140px}
 
 .person-row{
   display:flex;

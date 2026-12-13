@@ -67,7 +67,28 @@
             <div id="mySinceLine" class="muted">Member since: -</div>
           </div>
 
-          <h2 style="margin-top:6px">Online now</h2>
+          <div class="row" style="justify-content:space-between;margin-top:4px">
+            <h2>Rooms &amp; groups</h2>
+            <button type="button" id="toggleGroupFormBtn" class="btn-secondary">New group</button>
+          </div>
+
+          <form id="createGroupForm" class="col group-form hidden">
+            <input id="groupNameInput" aria-label="Group name" placeholder="Group name" maxlength="32">
+            <div class="muted">Select members</div>
+            <div id="groupMemberChips" class="chip-wrap"></div>
+            <div id="groupCreateStatus" class="muted" aria-live="polite"></div>
+            <div class="row">
+              <button type="submit" class="btn-primary" style="flex:1">Create</button>
+              <button type="button" id="cancelGroupBtn" class="btn-secondary" style="flex:1">Cancel</button>
+            </div>
+          </form>
+
+          <div id="roomsList" class="rooms-list"></div>
+
+          <h2 style="margin-top:4px">Direct messages</h2>
+          <div id="dmUsersList" class="online-list"></div>
+
+          <h2 style="margin-top:4px">Online now</h2>
           <div id="onlineList" class="online-list"></div>
 
           <div id="modPanel" class="col mod-card hidden">
@@ -92,8 +113,18 @@
 
         <main class="glass col chat-main">
           <div class="row" style="justify-content:space-between">
-            <h1 style="font-size:26px">Lab room</h1>
+            <div>
+              <h1 id="roomTitle" style="font-size:26px">Lab room</h1>
+              <div id="roomSubtitle" class="muted">Public network room</div>
+            </div>
             <span id="connBadge" class="ok-text">Connected</span>
+          </div>
+
+          <div id="groupActionsBar" class="group-bar hidden">
+            <select id="groupAddSelect" aria-label="Add member to group"></select>
+            <button type="button" id="groupAddBtn" class="btn-secondary">Add member</button>
+            <button type="button" id="groupLeaveBtn" class="btn-danger">Leave group</button>
+            <span id="groupActionStatus" class="muted" aria-live="polite"></span>
           </div>
 
           <div id="msgList" class="msg-list">
