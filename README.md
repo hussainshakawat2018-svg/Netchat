@@ -39,13 +39,13 @@ python run_demo.py
 ```
 This automatically starts `server.py` (if not already running) and opens a single Login Window. Sign in as `admin` (`admin123`) to access the Admin Dashboard (or click **➕ New Client** inside the Admin toolbar to open a second window for multi-user chat testing), or click **Create New Account** to register a new user.
 
-### Across Two Computers on a LAN
-1. **On the server PC:**
-   ```powershell
-   python server.py
-   ```
-   Find its IPv4 address using `ipconfig` (e.g., `192.168.1.10`).
-2. **On each client PC:**
+### Across Two Computers on a LAN (or via Browser URL)
+1. **Browser Join URL (No installation needed for other users):**
+   - When the server starts, it also starts a built-in Web Chat Server on port `8080`.
+   - Log in as `admin` (`admin123`) and look at the **🌐 Shareable Join URL** bar at the top:
+     - **Same Wi-Fi / LAN:** Share `http://<your-lan-ip>:8080` (e.g., `http://192.168.0.103:8080`) so anyone on the same network can open it in their phone or laptop browser, create an account, and chat live with desktop clients.
+     - **Over the Internet (Anyone Anywhere):** Click **🌍 Create Public URL** in the Admin View (or run `python server.py --public`) to generate a public `https://...lhr.life` link via SSH tunnel and share it with anyone.
+2. **Desktop Client over LAN:**
    ```powershell
    python client.py
    ```

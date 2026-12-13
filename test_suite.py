@@ -5,6 +5,7 @@ import random
 import socket
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 from crypto_utils import decrypt_message, encrypt_message
@@ -42,7 +43,7 @@ class DummyClient:
             self.tcp.settimeout(remaining)
             try:
                 chunk = self.tcp.recv(4096)
-            except socket.timeout:
+            except (socket.timeout, ConnectionResetError, OSError):
                 break
             if not chunk:
                 break
@@ -126,7 +127,7 @@ def test_auth_moderation_and_protocols() -> None:
     random.seed(42)
     with tempfile.TemporaryDirectory() as tmpdir:
         db_file = Path(tmpdir) / "users_db.json"
-        srv = ChatServer(host="127.0.0.1", tcp_port=0, udp_port=0, db_path=db_file)
+        srv = ChatServer(host="127.0.0.1", tcp_port=0, udp_port=0, http_port=0, db_path=db_file)
         srv.start()
 
         c_admin = DummyClient("127.0.0.1", srv.tcp_port, srv.udp_port)
@@ -317,6 +318,66 @@ def test_auth_moderation_and_protocols() -> None:
                 f"[PASS] 2. Auth, RBAC (Admin ban/mute/suspend/role + Moderator suspend-only), "
                 f"TCP 15/15 reliable, UDP 50% loss ({delivered} delivered + {dropped} dropped = {total_udp})"
             )
+
+            base_url = f"http://127.0.0.1:{srv.http_port}"
+
+            def http_get(path: str) -> tuple[int, str]:
+                with urllib.request.urlopen(base_url + path, timeout=3.0) as resp:
+                    return resp.status, resp.read().decode("utf-8")
+
+            def http_post(path: str, payload: dict) -> dict:
+                req = urllib.request.Request(
+                    base_url + path,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=3.0) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            code, html = http_get("/")
+            assert code == 200 and "NetChat Suite" in html
+
+            wreg = http_post("/api/register", {"user": "webuser", "password": "web123"})
+            assert wreg["ok"] is True
+
+            wlogin = http_post("/api/login", {"user": "webuser", "password": "web123"})
+            assert wlogin["ok"] is True and wlogin["sid"]
+            wsid = wlogin["sid"]
+            c_admin.drain_tcp(0.2)
+
+            wchat = http_post("/api/chat", {"sid": wsid, "text": "Hello from browser!"})
+            assert wchat["ok"] is True
+            admin_got_web = c_admin.recv_tcp_until(
+                lambda _a, m: m.get("type") == "chat" and m.get("sender") == "webuser"
+            )
+            web_chat_pkt = [m for m in admin_got_web if m.get("type") == "chat" and m.get("sender") == "webuser"][-1]
+            ok_dec, plain_dec = decrypt_message(web_chat_pkt["body"], "netlab2026")
+            assert ok_dec and plain_dec == "Hello from browser!"
+
+            c_admin.send_tcp(
+                {"type": "chat", "user": "admin", "enc": True, "body": encrypt_message("Hi webuser!", "netlab2026"), "seq": 500}
+            )
+            _, poll_raw = http_get(f"/api/poll?sid={wsid}")
+            poll_data = json.loads(poll_raw)
+            assert poll_data["ok"] is True
+            assert any(
+                ev.get("type") == "chat" and ev.get("sender") == "admin" and ev.get("body") == "Hi webuser!"
+                for ev in poll_data["events"]
+            )
+
+            c_admin.send_tcp({"type": "mod_action", "action": "ban", "target": "webuser"})
+            ban_web_res = [m for m in c_admin.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert ban_web_res["ok"] is True
+
+            _, poll_after_ban_raw = http_get(f"/api/poll?sid={wsid}")
+            poll_after_ban = json.loads(poll_after_ban_raw)
+            assert any(ev.get("type") == "kicked" for ev in poll_after_ban["events"])
+
+            wlogin_blocked = http_post("/api/login", {"user": "webuser", "password": "web123"})
+            assert wlogin_blocked["ok"] is False and "banned" in wlogin_blocked["message"].lower()
+
+            print("[PASS] 3. Web Join URL: browser register, login, bidirectional chat with TCP client, and live ban kick")
         finally:
             for cl in (c_admin, c_mod, c_reg, c_charlie, c_dave):
                 cl.close()
