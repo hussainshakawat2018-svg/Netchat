@@ -1034,3 +1034,245 @@ class NetChatClientApp:
                 cur = self.staff_target_var.get()
                 if cur not in non_admin_names:
                     self.staff_target_var.set(non_admin_names[0] if non_admin_names else "")
+
+    def toggle_connection(self) -> None:
+        if self.connected:
+            self.disconnect()
+        else:
+            self.connect()
+
+    def connect(self) -> None:
+        if self.connected:
+            return
+
+        host = self.host_var.get().strip() or "127.0.0.1"
+        try:
+            tcp_port = int(self.port_var.get().strip())
+        except ValueError:
+            messagebox.showerror("Error", "Please enter a valid port number (e.g., 5000).")
+            return
+
+        username = self.user_var.get().strip()
+        password = self.password_var.get()
+        if not username or not password:
+            messagebox.showwarning("Credentials Required", "Enter both Username and Password, or click 'Create Account'.")
+            return
+
+        try:
+            tcp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            tcp_sock.settimeout(4.0)
+            tcp_sock.connect((host, tcp_port))
+            tcp_sock.settimeout(None)
+
+            udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            udp_sock.bind(("", 0))
+        except OSError as exc:
+            messagebox.showerror("Connection Failed", f"Could not connect to server:\n{exc}\n\nMake sure the server is running.")
+            return
+
+        self.tcp_sock = tcp_sock
+        self.udp_sock = udp_sock
+        self.server_host = host
+        self.server_udp_port = tcp_port + 1
+        self.connected = True
+
+        self._set_connection_ui(True)
+
+        threading.Thread(target=self._tcp_recv_loop, args=(tcp_sock,), daemon=True).start()
+        threading.Thread(target=self._udp_recv_loop, args=(udp_sock,), daemon=True).start()
+
+        self._send_tcp_json({"type": "login", "user": username, "password": password})
+
+    def disconnect(self, silent: bool = False) -> None:
+        if not self.connected:
+            return
+        self.connected = False
+
+        if self.tcp_sock is not None:
+            try:
+                self._send_tcp_json({"type": "leave", "user": self.assigned_user})
+            except OSError:
+                pass
+            try:
+                self.tcp_sock.close()
+            except OSError:
+                pass
+            self.tcp_sock = None
+
+        if self.udp_sock is not None:
+            try:
+                self.udp_sock.close()
+            except OSError:
+                pass
+            self.udp_sock = None
+
+        if self.staff_window is not None and self.staff_window.winfo_exists():
+            self.staff_window.destroy()
+            self.staff_window = None
+
+        self.assigned_role = "user"
+        self.udp_token = ""
+        self.online_users = []
+        self.all_accounts = []
+        self._refresh_online_timers()
+        self._set_connection_ui(False)
+        if not silent:
+            self._append_system("You disconnected from the server.", "sys_info")
+
+    def _update_staff_button(self) -> None:
+        if self.connected and self.assigned_role in ("admin", "moderator"):
+            label = "🛡️ Admin Panel" if self.assigned_role == "admin" else "🛡️ Moderator Panel"
+            self.staff_btn.configure(text=label)
+            if self.staff_btn.winfo_manager() != "pack":
+                self.staff_btn.pack(side=tk.LEFT, padx=(0, 8), before=self.status_label)
+        else:
+            if self.staff_btn.winfo_manager() == "pack":
+                self.staff_btn.pack_forget()
+
+        if self.connected and self.assigned_role == "admin":
+            if self.quick_role_frame.winfo_manager() != "pack":
+                self.quick_role_frame.pack(fill=tk.X, side=tk.BOTTOM, before=self.sidebar_footer)
+        else:
+            if self.quick_role_frame.winfo_manager() == "pack":
+                self.quick_role_frame.pack_forget()
+
+    def _set_connection_ui(self, is_connected: bool) -> None:
+        state = tk.DISABLED if is_connected else tk.NORMAL
+        self.host_entry.configure(state=state)
+        self.port_entry.configure(state=state)
+        self.user_entry.configure(state=state)
+        self.pass_entry.configure(state=state)
+        self.create_acc_btn.configure(state=state)
+
+        if is_connected:
+            self.connect_btn.configure(text="Disconnect", bg="#DC2626", activebackground="#B91C1C")
+            self.status_var.set("● Authenticating...")
+            self.status_label.configure(fg="#FBBF24")
+        else:
+            self.connect_btn.configure(text="Login & Connect", bg="#2563EB", activebackground="#1D4ED8")
+            self.status_var.set("● Offline")
+            self.status_label.configure(fg="#F87171")
+        self._update_staff_button()
+
+    def _send_tcp_json(self, obj: dict[str, Any]) -> None:
+        if self.tcp_sock is None:
+            return
+        raw = json.dumps(obj, ensure_ascii=False)
+        self.tcp_sock.sendall((raw + "\n").encode("utf-8"))
+        if obj.get("type") == "chat":
+            self._append_wire(f"TX [TCP] -> {raw}", "tx")
+
+    def _send_udp_json(self, obj: dict[str, Any]) -> None:
+        if self.udp_sock is None:
+            return
+        raw = json.dumps(obj, ensure_ascii=False)
+        self.udp_sock.sendto(raw.encode("utf-8"), (self.server_host, self.server_udp_port))
+        if obj.get("type") == "chat":
+            self._append_wire(f"TX [UDP] -> {raw}", "tx")
+
+    def send_message(self, custom_text: str | None = None) -> None:
+        if not self.connected:
+            if custom_text is None:
+                messagebox.showwarning("Not Connected", "Please log in and connect before sending messages.")
+            return
+
+        text = custom_text if custom_text is not None else self.msg_var.get().strip()
+        if not text:
+            return
+        if custom_text is None:
+            self.msg_var.set("")
+
+        self.seq_counter += 1
+        use_enc = self.enc_enabled_var.get()
+        secret_key = self.key_var.get()
+        body = encrypt_message(text, secret_key) if use_enc else text
+
+        proto = self.proto_var.get()
+        packet: dict[str, Any] = {
+            "type": "chat",
+            "user": self.assigned_user,
+            "enc": use_enc,
+            "body": body,
+            "seq": self.seq_counter,
+        }
+
+        try:
+            if proto == "TCP":
+                self._send_tcp_json(packet)
+            else:
+                packet["token"] = self.udp_token
+                packet["drop_rate"] = self.drop_rate_var.get()
+                self._send_udp_json(packet)
+        except OSError as exc:
+            self._append_system(f"Error sending message: {exc}", "sys_leave")
+
+    def send_burst_test(self) -> None:
+        if not self.connected:
+            messagebox.showwarning("Not Connected", "Please log in and connect before running the test.")
+            return
+
+        proto = self.proto_var.get()
+        loss_info = f" (Loss={self.drop_rate_var.get()}%)" if proto == "UDP" else " (0% Loss)"
+        self._append_system(f"⚡ Sending 5 test packets in {proto} mode{loss_info}...", "sys_info")
+
+        for idx in range(1, 6):
+            delay_ms = (idx - 1) * 70
+            msg = f"Test Packet #{idx}"
+            self.root.after(delay_ms, lambda m=msg: self.send_message(m))
+
+    def _tcp_recv_loop(self, sock: socket.socket) -> None:
+        buffer = b""
+        try:
+            while self.connected:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buffer += chunk
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    raw = line.decode("utf-8", errors="replace").strip()
+                    if not raw:
+                        continue
+                    try:
+                        msg = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    self.ui_queue.put(("tcp_msg", (raw, msg)))
+        except OSError:
+            pass
+        finally:
+            if self.connected:
+                self.ui_queue.put(("disconnected", None))
+
+    def _udp_recv_loop(self, sock: socket.socket) -> None:
+        try:
+            while self.connected:
+                data, _addr = sock.recvfrom(65535)
+                raw = data.decode("utf-8", errors="replace").strip()
+                if not raw:
+                    continue
+                try:
+                    msg = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                self.ui_queue.put(("udp_msg", (raw, msg)))
+        except OSError:
+            pass
+
+    def _process_ui_queue(self) -> None:
+        try:
+            while True:
+                kind, payload = self.ui_queue.get_nowait()
+                if kind == "disconnected":
+                    if self.connected:
+                        self.disconnect()
+                elif kind == "register_result":
+                    self._handle_register_result(payload)
+                elif kind in ("tcp_msg", "udp_msg"):
+                    raw, msg = payload
+                    self._handle_server_message(raw, msg)
+        except queue.Empty:
+            pass
+        finally:
+            if self.root.winfo_exists():
+                self.root.after(50, self._process_ui_queue)
