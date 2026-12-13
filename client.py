@@ -1276,3 +1276,229 @@ class NetChatClientApp:
         finally:
             if self.root.winfo_exists():
                 self.root.after(50, self._process_ui_queue)
+
+    def _handle_register_result(self, res: dict[str, Any]) -> None:
+        ok = bool(res.get("ok"))
+        message = str(res.get("message", ""))
+        if not ok:
+            if self.reg_status_var is not None and self.reg_window is not None and self.reg_window.winfo_exists():
+                self.reg_status_var.set(message)
+            else:
+                messagebox.showerror("Registration Failed", message)
+            return
+
+        creds = self.reg_pending_creds
+        auto_login = bool(self.reg_auto_login_var.get()) if self.reg_auto_login_var is not None else False
+        if self.reg_window is not None and self.reg_window.winfo_exists():
+            self.reg_window.destroy()
+            self.reg_window = None
+
+        if creds is not None:
+            self.user_var.set(creds[0])
+            self.password_var.set(creds[1])
+        self._append_system(f"✅ {message}", "sys_join")
+        if auto_login and not self.connected:
+            self.connect()
+        else:
+            messagebox.showinfo("Account Created", message)
+
+    def _handle_server_message(self, raw: str, msg: dict[str, Any]) -> None:
+        mtype = msg.get("type")
+
+        if mtype == "auth_error":
+            err = str(msg.get("message", "Authentication failed."))
+            self.disconnect(silent=True)
+            self._append_system(f"❌ Login failed: {err}", "sys_leave")
+            messagebox.showerror("Authentication Failed", err)
+
+        elif mtype == "kicked":
+            reason = str(msg.get("reason", "Disconnected by moderation."))
+            self.disconnect(silent=True)
+            self._append_system(f"🚫 Disconnected: {reason}", "sys_leave")
+            messagebox.showwarning("Disconnected by Moderation", reason)
+
+        elif mtype == "welcome":
+            self.assigned_user = msg.get("user", self.assigned_user)
+            self.assigned_role = msg.get("role", "user")
+            self.udp_token = str(msg.get("udp_token", ""))
+            self.user_var.set(self.assigned_user)
+            self.server_udp_port = int(msg.get("udp_port", self.server_udp_port))
+            server_time = float(msg.get("server_time", time.time()))
+            self.server_clock_offset = server_time - time.time()
+            self.status_var.set(f"● Online: {self.assigned_user} [{self.assigned_role.upper()}]")
+            self.status_label.configure(fg="#4ADE80")
+            self._update_staff_button()
+
+            try:
+                self._send_udp_json({"type": "udp_hello", "user": self.assigned_user, "token": self.udp_token})
+            except OSError:
+                pass
+
+        elif mtype == "role_updated":
+            self.assigned_role = str(msg.get("role", "user"))
+            self.status_var.set(f"● Online: {self.assigned_user} [{self.assigned_role.upper()}]")
+            self._update_staff_button()
+            if self.assigned_role not in ("admin", "moderator") and self.staff_window is not None and self.staff_window.winfo_exists():
+                self.staff_window.destroy()
+                self.staff_window = None
+            self._append_system(f"🛡️ {msg.get('message', 'Your role was updated.')}", "sys_mod")
+
+        elif mtype == "presence":
+            self.online_users = msg.get("users", [])
+            server_time = float(msg.get("server_time", time.time()))
+            self.server_clock_offset = server_time - time.time()
+            self._refresh_online_timers()
+
+        elif mtype == "accounts_list":
+            self.all_accounts = msg.get("accounts", [])
+            server_time = float(msg.get("server_time", time.time()))
+            self.server_clock_offset = server_time - time.time()
+            self._refresh_staff_tree()
+
+        elif mtype == "mod_result":
+            ok = bool(msg.get("ok"))
+            text = str(msg.get("message", ""))
+            if self.staff_feedback_var is not None and self.staff_window is not None and self.staff_window.winfo_exists():
+                self.staff_feedback_var.set(("✅ " if ok else "❌ ") + text)
+            if not ok and self.staff_window is None:
+                messagebox.showerror("Moderation Error", text)
+
+        elif mtype == "mod_notice":
+            self._append_system(str(msg.get("text", "")), "sys_mod")
+
+        elif mtype == "system":
+            event = msg.get("event")
+            text = msg.get("text", "")
+            ts = msg.get("ts", "")
+            if event == "join":
+                self._append_system(f"🟢 [{ts}] {text}", "sys_join")
+            elif event == "leave":
+                self._append_system(f"🔴 [{ts}] {text}", "sys_leave")
+            elif event == "mod":
+                self._append_system(f"[{ts}] {text}", "sys_mod")
+            else:
+                self._append_system(f"[{ts}] {text}", "sys_info")
+
+        elif mtype == "chat":
+            proto = msg.get("proto", "TCP")
+            self._append_wire(f"RX [{proto}] <- {raw}", "rx")
+            self._append_chat_message(msg)
+
+        elif mtype == "udp_dropped":
+            seq = msg.get("seq", "?")
+            ts = msg.get("ts", "")
+            self._append_wire(f"DROP [UDP] <- {raw}", "drop")
+            self._append_system(
+                f"❌ [{ts}] [UDP PACKET LOST] Packet #{seq} dropped on the network — not delivered to recipient!",
+                "drop_warn",
+            )
+
+    def _refresh_online_timers(self) -> None:
+        prev_selected = ""
+        cur_sel = self.users_listbox.curselection()
+        if cur_sel and cur_sel[0] < len(self.listbox_usernames):
+            prev_selected = self.listbox_usernames[cur_sel[0]]
+
+        self.users_listbox.delete(0, tk.END)
+        self.listbox_usernames = []
+        now_server = time.time() + self.server_clock_offset
+        for idx, entry in enumerate(self.online_users):
+            uname = entry.get("user", "?")
+            role = str(entry.get("role", "user")).upper()
+            joined_at = float(entry.get("joined_at", now_server))
+            elapsed = format_duration(now_server - joined_at)
+            me_tag = " (You)" if uname == self.assigned_user else ""
+            muted_tag = " [MUTED]" if entry.get("muted") else ""
+            icon = "🔇" if entry.get("muted") else "🟢"
+            self.listbox_usernames.append(uname)
+            self.users_listbox.insert(tk.END, f"{icon} {uname} [{role}]{me_tag}{muted_tag} — {elapsed}")
+            if uname == prev_selected:
+                self.users_listbox.selection_set(idx)
+
+        self.online_header_var.set(f"👥 Online Users ({len(self.online_users)})")
+        if self.staff_window is not None and self.staff_window.winfo_exists():
+            self._refresh_staff_tree()
+        if self.root.winfo_exists():
+            self.root.after(1000, self._refresh_online_timers)
+
+    def _append_chat_message(self, msg: dict[str, Any]) -> None:
+        proto = msg.get("proto", "TCP")
+        sender = msg.get("sender", "?")
+        role = str(msg.get("role", "user"))
+        ts = msg.get("ts", "")
+        is_enc = bool(msg.get("enc"))
+        raw_body = str(msg.get("body", ""))
+
+        if is_enc:
+            ok, display_text = decrypt_message(raw_body, self.key_var.get())
+            sec_badge = "[🔒 Enc]"
+            sec_tag = "enc_badge"
+            body_tag = "body" if ok else "dec_fail"
+        else:
+            display_text = raw_body
+            sec_badge = "[🔓 Plain]"
+            sec_tag = "plain_badge"
+            body_tag = "body"
+
+        proto_tag = "tcp_badge" if proto == "TCP" else "udp_badge"
+
+        self.chat_text.configure(state=tk.NORMAL)
+        self.chat_text.insert(tk.END, f"[{ts}] ", "ts")
+        self.chat_text.insert(tk.END, f"[{proto}] ", proto_tag)
+        self.chat_text.insert(tk.END, f"{sec_badge} ", sec_tag)
+        if role == "admin":
+            self.chat_text.insert(tk.END, "[ADMIN] ", "role_admin")
+        elif role == "moderator":
+            self.chat_text.insert(tk.END, "[MOD] ", "role_mod")
+        self.chat_text.insert(tk.END, f"{sender}: ", "sender")
+        self.chat_text.insert(tk.END, f"{display_text}\n", body_tag)
+        self.chat_text.see(tk.END)
+        self.chat_text.configure(state=tk.DISABLED)
+
+    def _append_system(self, text: str, tag: str = "sys_info") -> None:
+        self.chat_text.configure(state=tk.NORMAL)
+        self.chat_text.insert(tk.END, f"{text}\n", tag)
+        self.chat_text.see(tk.END)
+        self.chat_text.configure(state=tk.DISABLED)
+
+    def _append_wire(self, line: str, tag: str) -> None:
+        self.wire_text.configure(state=tk.NORMAL)
+        self.wire_text.insert(tk.END, f"{line}\n", tag)
+        self.wire_text.see(tk.END)
+        self.wire_text.configure(state=tk.DISABLED)
+
+    def _clear_wire_log(self) -> None:
+        self.wire_text.configure(state=tk.NORMAL)
+        self.wire_text.delete("1.0", tk.END)
+        self.wire_text.configure(state=tk.DISABLED)
+
+    def _on_close(self) -> None:
+        self.disconnect(silent=True)
+        self.root.destroy()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="NetChat Suite GUI Client")
+    parser.add_argument("--host", default="127.0.0.1", help="Server IP (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=5000, help="Server TCP port (default: 5000)")
+    parser.add_argument("--user", default="alice", help="Initial username")
+    parser.add_argument("--password", default="alice123", help="Initial password")
+    parser.add_argument("--key", default="netlab2026", help="Initial encryption secret key")
+    parser.add_argument("--autoconnect", action="store_true", help="Connect automatically on startup")
+    args = parser.parse_args()
+
+    root = tk.Tk()
+    NetChatClientApp(
+        root,
+        default_host=args.host,
+        default_port=args.port,
+        default_user=args.user,
+        default_password=args.password,
+        default_key=args.key,
+        autoconnect=args.autoconnect,
+    )
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
