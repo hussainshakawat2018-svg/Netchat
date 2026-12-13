@@ -18,8 +18,26 @@ from crypto_utils import decrypt_message, encrypt_message
 from web_bridge import WebBridge
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[mK]")
-_URL_RE = re.compile(r"https://[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_LHR_URL_RE = re.compile(r"https://[A-Za-z0-9.-]+\.lhr\.life")
 _SHARED_WEB_KEY = "netlab2026"
+
+
+def extract_public_url(line: str) -> str:
+    clean = _ANSI_RE.sub("", line or "").strip()
+    if not clean:
+        return ""
+    if clean.startswith("{"):
+        try:
+            obj = json.loads(clean)
+            if isinstance(obj, dict) and isinstance(obj.get("data"), dict):
+                addr = str(obj["data"].get("address", "")).strip()
+                lower_addr = addr.lower()
+                if addr and "." in addr and lower_addr not in ("localhost.run", "admin.localhost.run"):
+                    return addr if lower_addr.startswith("https://") else f"https://{addr}"
+        except json.JSONDecodeError:
+            pass
+    matches = _LHR_URL_RE.findall(clean)
+    return matches[0] if matches else ""
 
 
 def dm_room_id(u1: str, u2: str) -> str:
@@ -177,6 +195,7 @@ class ChatServer:
                 proc = subprocess.Popen(
                     [
                         "ssh",
+                        "-T",
                         "-o",
                         "StrictHostKeyChecking=no",
                         "-o",
@@ -186,6 +205,9 @@ class ChatServer:
                         "-R",
                         f"80:127.0.0.1:{self.http_port}",
                         "nokey@localhost.run",
+                        "--",
+                        "--output",
+                        "json",
                     ],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
@@ -208,18 +230,11 @@ class ChatServer:
             for raw_line in proc.stdout:
                 if not self.running:
                     break
-                line = _ANSI_RE.sub("", raw_line).strip()
-                if not line:
-                    continue
-                for match in _URL_RE.findall(line):
-                    lower = match.lower()
-                    if "localhost.run" in lower and ("admin" in lower or "docs" in lower or "twitter" in lower):
-                        continue
-                    if "lhr.life" in lower or "localhost.run" in lower:
-                        if self.public_url != match:
-                            self.public_url = match
-                            self._log(f"[PUBLIC URL] Share this link with anyone: {match}")
-                            self._push_urls_to_admins()
+                match = extract_public_url(raw_line)
+                if match and self.public_url != match:
+                    self.public_url = match
+                    self._log(f"[PUBLIC URL] Share this link with anyone: {match}")
+                    self._push_urls_to_admins()
         except OSError:
             pass
 

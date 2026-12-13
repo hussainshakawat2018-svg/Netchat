@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 
 from crypto_utils import decrypt_message, encrypt_message
-from server import ChatServer
+from server import ChatServer, extract_public_url
 
 
 class DummyClient:
@@ -566,7 +566,19 @@ def test_auth_moderation_and_protocols() -> None:
             srv2.stop()
 
 
+def test_public_url_parser() -> None:
+    assert extract_public_url("More details at https://localhost.run/docs/custom-domains") == ""
+    assert extract_public_url("Go to https://admin.localhost.run/") == ""
+    assert (
+        extract_public_url('{"type":"run.localhost.tunnel.registered","data":{"address":"2b40a187e75435.app.lhr.life"}}')
+        == "https://2b40a187e75435.app.lhr.life"
+    )
+    assert extract_public_url("tunneled with tls termination, https://abc123.lhr.life") == "https://abc123.lhr.life"
+    print("[PASS] 5. Public tunnel URL parser: ignores localhost.run banner and extracts .lhr.life")
+
+
 if __name__ == "__main__":
     test_crypto()
     test_auth_moderation_and_protocols()
+    test_public_url_parser()
     print("ALL TESTS PASSED SUCCESSFULLY.")
