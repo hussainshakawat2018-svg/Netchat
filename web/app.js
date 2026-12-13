@@ -397,6 +397,12 @@
     return data;
   }
 
+  function clearAuthFields() {
+    el.authUser.value = "";
+    el.authPass.value = "";
+    el.authConfirm.value = "";
+  }
+
   function setAuthMode(reg) {
     state.isRegister = reg;
     el.authSeg.classList.toggle("is-second", reg);
@@ -404,8 +410,9 @@
     el.tabRegister.setAttribute("aria-selected", String(reg));
     el.authConfirm.classList.toggle("hidden", !reg);
     el.authConfirm.required = reg;
-    el.authPass.autocomplete = reg ? "new-password" : "current-password";
+    el.authPass.autocomplete = "new-password";
     el.authSubmit.textContent = reg ? "Create account" : "Sign in";
+    clearAuthFields();
     setStatus(el.authStatus, "", "muted");
   }
 
@@ -1332,6 +1339,7 @@
     }
     el.appShell.classList.add("hidden");
     el.authScreen.classList.remove("hidden");
+    clearAuthFields();
     setActiveView("chat");
     setStatus(el.authStatus, msg || "", isError ? "err" : "ok");
   }
@@ -1439,6 +1447,7 @@
 
     saveStoredSession(state.sid, state.activeRoom, state.activeView, state.inConversation);
 
+    clearAuthFields();
     clearMessagesPane();
     renderLogEntries();
 
@@ -1859,5 +1868,11 @@
   }
 
   initThemeControls();
+  clearAuthFields();
+  setTimeout(() => {
+    if (!state.sid && document.activeElement !== el.authUser && document.activeElement !== el.authPass) {
+      clearAuthFields();
+    }
+  }, 50);
   restoreSessionOnLoad();
 })();

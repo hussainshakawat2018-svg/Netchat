@@ -32,15 +32,15 @@
         <div class="muted">Chat over your own network</div>
       </div>
 
-      <form id="authForm" class="glass col in" novalidate>
+      <form id="authForm" class="glass col in" autocomplete="off" novalidate>
         <div id="authSeg" class="seg" role="tablist" aria-label="Authentication mode">
           <span class="th" aria-hidden="true"></span>
           <button type="button" id="tabSignIn" role="tab" aria-selected="true">Sign in</button>
           <button type="button" id="tabRegister" role="tab" aria-selected="false">Create account</button>
         </div>
 
-        <input id="authUser" aria-label="Username" placeholder="Username" autocomplete="username" required>
-        <input id="authPass" type="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required>
+        <input id="authUser" aria-label="Username" placeholder="Username" autocomplete="off" required>
+        <input id="authPass" type="password" aria-label="Password" placeholder="Password" autocomplete="new-password" required>
         <input id="authConfirm" type="password" class="hidden" aria-label="Confirm password" placeholder="Confirm password" autocomplete="new-password">
 
         <div id="authStatus" class="muted" aria-live="polite"></div>
@@ -387,6 +387,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=3"></script>
+  <script src="/app.js?v=4"></script>
 </body>
 </html>
