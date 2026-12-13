@@ -75,6 +75,7 @@ class NetChatClientApp:
         self.user_var = tk.StringVar(value=default_user)
         self.password_var = tk.StringVar(value=default_password)
         self.endpoint_var = tk.StringVar(value=f"Server: {default_host}:{default_port}")
+        self.join_url_var = tk.StringVar(value="http://127.0.0.1:8080")
         self.status_var = tk.StringVar(value="● Offline")
         self.login_status_var = tk.StringVar(value="Enter your credentials and click Login.")
 
@@ -314,6 +315,54 @@ class NetChatClientApp:
             pady=3,
             cursor="hand2",
         )
+
+        self.url_bar = tk.Frame(self.app_view, bg="#DBEAFE", padx=12, pady=6, bd=1, relief=tk.GROOVE)
+        tk.Label(
+            self.url_bar,
+            text="🌐 Shareable Join URL (Other users can open in browser):",
+            bg="#DBEAFE",
+            fg="#1E3A8A",
+            font=bold_font,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        self.url_entry = tk.Entry(
+            self.url_bar,
+            textvariable=self.join_url_var,
+            state="readonly",
+            font=("Consolas", 10, "bold"),
+            fg="#0F172A",
+            readonlybackground="white",
+            width=42,
+        )
+        self.url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        tk.Button(
+            self.url_bar,
+            text="📋 Copy URL",
+            command=self._copy_join_url,
+            bg="#2563EB",
+            fg="white",
+            activebackground="#1D4ED8",
+            activeforeground="white",
+            font=("Segoe UI", 9, "bold"),
+            relief=tk.FLAT,
+            padx=10,
+            pady=3,
+            cursor="hand2",
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self.public_url_btn = tk.Button(
+            self.url_bar,
+            text="🌍 Create Public URL",
+            command=self._request_public_url,
+            bg="#0F766E",
+            fg="white",
+            activebackground="#115E59",
+            activeforeground="white",
+            font=("Segoe UI", 9, "bold"),
+            relief=tk.FLAT,
+            padx=10,
+            pady=3,
+            cursor="hand2",
+        )
+        self.public_url_btn.pack(side=tk.LEFT)
 
         self.ctrl_frame = tk.Frame(self.app_view, bg="#E2E8F0", padx=12, pady=8, bd=1, relief=tk.GROOVE)
 
@@ -685,6 +734,8 @@ class NetChatClientApp:
 
             if self.ctrl_frame.winfo_manager() != "pack":
                 self.ctrl_frame.pack(fill=tk.X, before=self.main_pane)
+            if self.url_bar.winfo_manager() != "pack":
+                self.url_bar.pack(fill=tk.X, before=self.ctrl_frame)
             if self.bottom_console.winfo_manager() != "pack":
                 self.bottom_console.pack(fill=tk.X, padx=10, pady=(0, 8))
 
@@ -700,6 +751,8 @@ class NetChatClientApp:
             self.root.minsize(780, 540)
             self.root.geometry("880x620")
 
+            if self.url_bar.winfo_manager() == "pack":
+                self.url_bar.pack_forget()
             if self.ctrl_frame.winfo_manager() == "pack":
                 self.ctrl_frame.pack_forget()
             if self.bottom_console.winfo_manager() == "pack":
@@ -748,6 +801,24 @@ class NetChatClientApp:
 
     def spawn_new_client(self) -> None:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve())], cwd=str(Path(__file__).resolve().parent))
+
+    def _copy_join_url(self) -> None:
+        url = self.join_url_var.get().strip()
+        if not url:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(url)
+        self.root.update()
+        self._append_system(f"📋 Copied Join URL: {url}", "sys_info")
+
+    def _request_public_url(self) -> None:
+        if not self.connected or self.assigned_role != "admin":
+            return
+        self.public_url_btn.configure(text="⏳ Creating...", state=tk.DISABLED)
+        try:
+            self._send_tcp_json({"type": "start_public_url"})
+        except OSError:
+            self.public_url_btn.configure(text="🌍 Create Public URL", state=tk.NORMAL)
 
     def open_register_window(self) -> None:
         if self.reg_window is not None and self.reg_window.winfo_exists():
@@ -1637,6 +1708,19 @@ class NetChatClientApp:
 
         elif mtype == "server_log":
             self._append_server_log(str(msg.get("entry", "")))
+
+        elif mtype == "server_urls":
+            pub = str(msg.get("public_url", "")).strip()
+            lan = str(msg.get("lan_url", "")).strip()
+            loc = str(msg.get("local_url", "")).strip()
+            best = pub or lan or loc
+            if best:
+                self.join_url_var.set(best)
+            if pub:
+                self.public_url_btn.configure(text="✅ Public URL Active", state=tk.DISABLED)
+                self._append_system(f"🌍 Public Join URL ready: {pub}", "sys_join")
+            else:
+                self.public_url_btn.configure(text="🌍 Create Public URL", state=tk.NORMAL)
 
         elif mtype == "role_updated":
             self.assigned_role = str(msg.get("role", "user"))
