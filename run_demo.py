@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import shutil
 import socket
 import subprocess
 import sys
 import time
+import webbrowser
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -26,27 +28,60 @@ def wait_for_tcp(host: str, port: int, timeout: float = 5.0) -> bool:
     return False
 
 
+def open_app_window(url: str) -> None:
+    candidates = [
+        shutil.which("msedge"),
+        shutil.which("chrome"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            try:
+                subprocess.Popen([str(candidate), f"--app={url}", "--window-size=1180,780"])
+                return
+            except OSError:
+                pass
+    webbrowser.open(url)
+
+
 def main() -> None:
     py = sys.executable
+    use_tk = "--tk" in sys.argv[1:]
     server_proc = None
     if not is_tcp_open("127.0.0.1", 5000):
         server_proc = subprocess.Popen([py, str(BASE_DIR / "server.py")], cwd=str(BASE_DIR))
-        if not wait_for_tcp("127.0.0.1", 5000, timeout=6.0):
-            print("Failed to start server on port 5000!")
+        if not wait_for_tcp("127.0.0.1", 5000, timeout=6.0) or not wait_for_tcp("127.0.0.1", 8080, timeout=6.0):
+            print("Failed to start server on ports 5000 / 8080!")
             server_proc.terminate()
             sys.exit(1)
 
-    c1 = subprocess.Popen([py, str(BASE_DIR / "client.py")], cwd=str(BASE_DIR))
+    if use_tk:
+        c1 = subprocess.Popen([py, str(BASE_DIR / "client.py")], cwd=str(BASE_DIR))
+        try:
+            c1.wait()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if c1.poll() is None:
+                c1.terminate()
+            if server_proc is not None and server_proc.poll() is None:
+                server_proc.terminate()
+        return
 
-    try:
-        c1.wait()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        if c1.poll() is None:
-            c1.terminate()
-        if server_proc is not None and server_proc.poll() is None:
-            server_proc.terminate()
+    open_app_window("http://127.0.0.1:8080")
+    print("NetChat Suite Liquid-Glass UI opened at http://127.0.0.1:8080")
+    print("Press Ctrl+C to stop the server.")
+    if server_proc is not None:
+        try:
+            server_proc.wait()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if server_proc.poll() is None:
+                server_proc.terminate()
 
 
 if __name__ == "__main__":
