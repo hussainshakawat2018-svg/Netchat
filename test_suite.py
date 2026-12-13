@@ -1,0 +1,311 @@
+from __future__ import annotations
+
+import json
+import random
+import socket
+import tempfile
+import time
+from pathlib import Path
+
+from crypto_utils import decrypt_message, encrypt_message
+from server import ChatServer
+
+
+class DummyClient:
+    def __init__(self, host: str, tcp_port: int, udp_port: int) -> None:
+        self.host = host
+        self.tcp_port = tcp_port
+        self.udp_port = udp_port
+        self.tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.tcp.settimeout(3.0)
+        self.tcp.connect((host, tcp_port))
+        self.tcp_buf = b""
+
+        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.udp.bind(("127.0.0.1", 0))
+        self.udp.settimeout(1.0)
+        self.user = ""
+        self.role = "user"
+        self.udp_token = ""
+
+    def send_tcp(self, obj: dict) -> None:
+        self.tcp.sendall((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+
+    def send_udp(self, obj: dict) -> None:
+        self.udp.sendto(json.dumps(obj, ensure_ascii=False).encode("utf-8"), (self.host, self.udp_port))
+
+    def recv_tcp_until(self, predicate, timeout: float = 3.0) -> list[dict]:
+        collected: list[dict] = []
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            remaining = max(0.05, deadline - time.time())
+            self.tcp.settimeout(remaining)
+            try:
+                chunk = self.tcp.recv(4096)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            self.tcp_buf += chunk
+            while b"\n" in self.tcp_buf:
+                line, self.tcp_buf = self.tcp_buf.split(b"\n", 1)
+                line = line.strip()
+                if not line:
+                    continue
+                msg = json.loads(line.decode("utf-8"))
+                collected.append(msg)
+                if predicate(collected, msg):
+                    return collected
+        return collected
+
+    def drain_tcp(self, wait_time: float = 0.25) -> list[dict]:
+        return self.recv_tcp_until(lambda _a, _m: False, timeout=wait_time)
+
+    def drain_udp(self, wait_time: float = 0.4) -> list[dict]:
+        items: list[dict] = []
+        deadline = time.time() + wait_time
+        while time.time() < deadline:
+            self.udp.settimeout(max(0.05, deadline - time.time()))
+            try:
+                data, _ = self.udp.recvfrom(65535)
+                items.append(json.loads(data.decode("utf-8")))
+            except socket.timeout:
+                break
+        return items
+
+    def register(self, username: str, password: str) -> dict:
+        self.send_tcp({"type": "register", "user": username, "password": password})
+        msgs = self.recv_tcp_until(lambda _a, m: m.get("type") == "register_result")
+        return [m for m in msgs if m.get("type") == "register_result"][-1]
+
+    def login(self, username: str, password: str) -> dict:
+        self.send_tcp({"type": "login", "user": username, "password": password})
+        msgs = self.recv_tcp_until(lambda _a, m: m.get("type") in ("welcome", "auth_error"))
+        res = [m for m in msgs if m.get("type") in ("welcome", "auth_error")][-1]
+        if res.get("type") == "welcome":
+            self.user = res["user"]
+            self.role = res["role"]
+            self.udp_token = res["udp_token"]
+            self.send_udp({"type": "udp_hello", "user": self.user, "token": self.udp_token})
+            self.drain_udp(0.25)
+        return res
+
+    def close(self) -> None:
+        for s in (self.tcp, self.udp):
+            try:
+                s.close()
+            except OSError:
+                pass
+
+
+def test_crypto() -> None:
+    secret = "netlab2026"
+    sample = "Confidential Network Lab Message! Hello TCP/UDP #123"
+
+    c1 = encrypt_message(sample, secret)
+    c2 = encrypt_message(sample, secret)
+
+    assert c1.startswith("ENC$")
+    assert sample not in c1 and "Hello" not in c1
+    assert c1 != c2
+
+    ok1, dec1 = decrypt_message(c1, secret)
+    ok2, dec2 = decrypt_message(c2, secret)
+    assert ok1 and dec1 == sample
+    assert ok2 and dec2 == sample
+
+    bad_ok, bad_msg = decrypt_message(c1, "wrong_key")
+    assert not bad_ok and "Decryption Failed" in bad_msg
+
+    plain_ok, plain_val = decrypt_message("plain hello", secret)
+    assert plain_ok and plain_val == "plain hello"
+    print("[PASS] 1. crypto_utils: roundtrip, random nonce, and wrong-key HMAC rejection")
+
+
+def test_auth_moderation_and_protocols() -> None:
+    random.seed(42)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_file = Path(tmpdir) / "users_db.json"
+        srv = ChatServer(host="127.0.0.1", tcp_port=0, udp_port=0, db_path=db_file)
+        srv.start()
+
+        c_admin = DummyClient("127.0.0.1", srv.tcp_port, srv.udp_port)
+        c_mod = DummyClient("127.0.0.1", srv.tcp_port, srv.udp_port)
+        c_reg = DummyClient("127.0.0.1", srv.tcp_port, srv.udp_port)
+        c_charlie = DummyClient("127.0.0.1", srv.tcp_port, srv.udp_port)
+        c_dave = DummyClient("127.0.0.1", srv.tcp_port, srv.udp_port)
+        try:
+            res_c = c_reg.register("charlie", "pass123")
+            assert res_c["ok"] is True
+            res_dup = c_reg.register("Charlie", "pass123")
+            assert res_dup["ok"] is False
+            res_d = c_reg.register("dave", "dave123")
+            assert res_d["ok"] is True
+
+            bad_login = c_charlie.login("charlie", "wrongpass")
+            assert bad_login["type"] == "auth_error"
+
+            w_admin = c_admin.login("admin", "admin123")
+            w_mod = c_mod.login("mod", "mod123")
+            w_charlie = c_charlie.login("charlie", "pass123")
+            w_dave = c_dave.login("dave", "dave123")
+            assert w_admin["role"] == "admin"
+            assert w_mod["role"] == "moderator"
+            assert w_charlie["role"] == "user"
+            assert w_dave["role"] == "user"
+
+            c_admin.drain_tcp(0.2)
+            c_mod.drain_tcp(0.2)
+            c_charlie.drain_tcp(0.2)
+            c_dave.drain_tcp(0.2)
+
+            c_charlie.send_tcp({"type": "mod_action", "action": "suspend", "target": "dave", "duration": 60})
+            r_user_mod = c_charlie.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result")[-1]
+            assert r_user_mod["ok"] is False
+
+            for forbidden_act, tgt in [("ban", "charlie"), ("mute", "charlie"), ("set_role", "charlie"), ("suspend", "admin")]:
+                c_mod.send_tcp({"type": "mod_action", "action": forbidden_act, "target": tgt, "duration": 60, "new_role": "moderator"})
+                res = [m for m in c_mod.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+                assert res["ok"] is False, f"Moderator should not perform {forbidden_act} on {tgt}"
+
+            c_mod.send_tcp({"type": "mod_action", "action": "suspend", "target": "charlie", "duration": 120})
+            mod_res = [m for m in c_mod.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert mod_res["ok"] is True
+            charlie_kicked = c_charlie.recv_tcp_until(lambda _a, m: m.get("type") == "kicked")
+            assert any(m.get("type") == "kicked" for m in charlie_kicked)
+            c_charlie.close()
+
+            c_charlie_retry = DummyClient("127.0.0.1", srv.tcp_port, srv.udp_port)
+            retry_res = c_charlie_retry.login("charlie", "pass123")
+            assert retry_res["type"] == "auth_error" and "suspended" in retry_res["message"].lower()
+            c_charlie_retry.close()
+
+            c_mod.send_tcp({"type": "mod_action", "action": "unsuspend", "target": "charlie"})
+            unsusp_res = [m for m in c_mod.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert unsusp_res["ok"] is True
+
+            c_charlie = DummyClient("127.0.0.1", srv.tcp_port, srv.udp_port)
+            w_charlie2 = c_charlie.login("charlie", "pass123")
+            assert w_charlie2["type"] == "welcome"
+            c_admin.drain_tcp(0.2)
+            c_charlie.drain_tcp(0.2)
+            c_dave.drain_tcp(0.2)
+
+            c_admin.send_tcp({"type": "mod_action", "action": "mute", "target": "charlie", "duration": 120})
+            mute_res = [m for m in c_admin.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert mute_res["ok"] is True
+            c_charlie.drain_tcp(0.2)
+            c_dave.drain_tcp(0.2)
+
+            c_charlie.send_tcp({"type": "chat", "user": "charlie", "enc": False, "body": "blocked tcp", "seq": 1})
+            c_charlie_msgs = c_charlie.recv_tcp_until(lambda _a, m: m.get("type") == "mod_notice")
+            assert any(m.get("type") == "mod_notice" for m in c_charlie_msgs)
+            assert not any(m.get("type") == "chat" for m in c_dave.drain_tcp(0.2))
+
+            c_charlie.send_udp({"type": "chat", "user": "charlie", "token": c_charlie.udp_token, "enc": False, "body": "blocked udp", "seq": 2, "drop_rate": 0})
+            c_charlie_udp = c_charlie.drain_udp(0.3)
+            assert any(m.get("type") == "mod_notice" for m in c_charlie_udp)
+            assert not any(m.get("type") == "chat" for m in c_dave.drain_udp(0.25))
+
+            c_admin.send_tcp({"type": "mod_action", "action": "unmute", "target": "charlie"})
+            unmute_res = [m for m in c_admin.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert unmute_res["ok"] is True
+            c_charlie.drain_tcp(0.2)
+            c_dave.drain_tcp(0.2)
+
+            c_dave.send_tcp({"type": "mod_action", "action": "suspend", "target": "charlie", "duration": 60})
+            dave_before = [m for m in c_dave.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert dave_before["ok"] is False
+
+            c_admin.send_tcp({"type": "mod_action", "action": "set_role", "target": "dave", "new_role": "moderator"})
+            role_res = [m for m in c_admin.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert role_res["ok"] is True
+            dave_role_msgs = c_dave.recv_tcp_until(lambda _a, m: m.get("type") == "role_updated")
+            assert any(m.get("role") == "moderator" for m in dave_role_msgs)
+
+            c_dave.send_tcp({"type": "mod_action", "action": "ban", "target": "charlie"})
+            dave_ban = [m for m in c_dave.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert dave_ban["ok"] is False
+
+            c_dave.send_tcp({"type": "mod_action", "action": "suspend", "target": "charlie", "duration": 120})
+            dave_susp = [m for m in c_dave.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert dave_susp["ok"] is True
+            assert any(m.get("type") == "kicked" for m in c_charlie.recv_tcp_until(lambda _a, m: m.get("type") == "kicked"))
+            c_charlie.close()
+
+            c_dave.send_tcp({"type": "mod_action", "action": "unsuspend", "target": "charlie"})
+            dave_unsusp = [m for m in c_dave.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert dave_unsusp["ok"] is True
+
+            c_charlie = DummyClient("127.0.0.1", srv.tcp_port, srv.udp_port)
+            assert c_charlie.login("charlie", "pass123")["type"] == "welcome"
+            c_charlie.drain_tcp(0.2)
+
+            c_admin.send_tcp({"type": "mod_action", "action": "set_role", "target": "dave", "new_role": "user"})
+            demote_res = [m for m in c_admin.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert demote_res["ok"] is True
+            dave_demote = c_dave.recv_tcp_until(lambda _a, m: m.get("type") == "role_updated")
+            assert any(m.get("role") == "user" for m in dave_demote)
+
+            c_dave.send_tcp({"type": "mod_action", "action": "suspend", "target": "charlie", "duration": 60})
+            dave_after = [m for m in c_dave.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert dave_after["ok"] is False
+
+            c_admin.send_tcp({"type": "mod_action", "action": "ban", "target": "dave"})
+            ban_res = [m for m in c_admin.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert ban_res["ok"] is True
+            assert any(m.get("type") == "kicked" for m in c_dave.recv_tcp_until(lambda _a, m: m.get("type") == "kicked"))
+            c_dave.close()
+
+            c_dave_banned = DummyClient("127.0.0.1", srv.tcp_port, srv.udp_port)
+            ban_login = c_dave_banned.login("dave", "dave123")
+            assert ban_login["type"] == "auth_error" and "banned" in ban_login["message"].lower()
+            c_dave_banned.close()
+
+            c_admin.send_tcp({"type": "mod_action", "action": "unban", "target": "dave"})
+            unban_res = [m for m in c_admin.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert unban_res["ok"] is True
+            c_admin.drain_tcp(0.2)
+            c_charlie.drain_tcp(0.2)
+
+            for i in range(1, 16):
+                body = encrypt_message(f"TCP msg #{i}", "netlab2026")
+                c_admin.send_tcp({"type": "chat", "user": "admin", "enc": True, "body": body, "seq": i})
+
+            c_charlie_tcp = c_charlie.recv_tcp_until(
+                lambda all_m, _m: sum(1 for x in all_m if x.get("type") == "chat" and x.get("proto") == "TCP") >= 15,
+                timeout=3.0,
+            )
+            assert sum(1 for x in c_charlie_tcp if x.get("type") == "chat") == 15
+
+            c_admin.send_udp({"type": "chat", "user": "admin", "token": c_admin.udp_token, "enc": False, "body": "UDP zero loss", "seq": 100, "drop_rate": 0})
+            udp_zero = c_charlie.drain_udp(0.4)
+            assert any(m.get("type") == "chat" and m.get("proto") == "UDP" and m.get("body") == "UDP zero loss" for m in udp_zero)
+            c_admin.drain_udp(0.2)
+
+            total_udp = 40
+            for i in range(1, total_udp + 1):
+                c_admin.send_udp({"type": "chat", "user": "admin", "token": c_admin.udp_token, "enc": True, "body": encrypt_message(f"U{i}", "netlab2026"), "seq": i, "drop_rate": 50})
+                time.sleep(0.005)
+
+            c_charlie_udp_msgs = [m for m in c_charlie.drain_udp(0.8) if m.get("type") == "chat"]
+            c_admin_drops = [m for m in c_admin.drain_udp(0.8) if m.get("type") == "udp_dropped"]
+            delivered = len(c_charlie_udp_msgs)
+            dropped = len(c_admin_drops)
+            assert 0 < delivered < total_udp
+            assert delivered + dropped == total_udp
+
+            print(
+                f"[PASS] 2. Auth, RBAC (Admin ban/mute/suspend/role + Moderator suspend-only), "
+                f"TCP 15/15 reliable, UDP 50% loss ({delivered} delivered + {dropped} dropped = {total_udp})"
+            )
+        finally:
+            for cl in (c_admin, c_mod, c_reg, c_charlie, c_dave):
+                cl.close()
+            srv.stop()
+
+
+if __name__ == "__main__":
+    test_crypto()
+    test_auth_moderation_and_protocols()
+    print("ALL TESTS PASSED SUCCESSFULLY.")
