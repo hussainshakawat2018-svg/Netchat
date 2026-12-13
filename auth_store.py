@@ -66,9 +66,6 @@ class AuthStore:
 
             defaults = [
                 ("admin", "admin123", "admin"),
-                ("mod", "mod123", "moderator"),
-                ("alice", "alice123", "user"),
-                ("bob", "bob123", "user"),
             ]
             self.accounts = {
                 uname.lower(): self._make_record(uname, pwd, role)
