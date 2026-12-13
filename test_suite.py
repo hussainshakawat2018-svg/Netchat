@@ -5,6 +5,7 @@ import random
 import socket
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -321,22 +322,47 @@ def test_auth_moderation_and_protocols() -> None:
 
             base_url = f"http://127.0.0.1:{srv.http_port}"
 
-            def http_get(path: str) -> tuple[int, str]:
-                with urllib.request.urlopen(base_url + path, timeout=3.0) as resp:
-                    return resp.status, resp.read().decode("utf-8")
+            def http_get_raw(path: str) -> tuple[int, dict[str, str], str]:
+                try:
+                    with urllib.request.urlopen(base_url + path, timeout=3.0) as resp:
+                        return resp.status, dict(resp.headers.items()), resp.read().decode("utf-8")
+                except urllib.error.HTTPError as err:
+                    return err.code, dict(err.headers.items()), err.read().decode("utf-8")
 
-            def http_post(path: str, payload: dict) -> dict:
+            def http_post_raw(path: str, payload: dict) -> tuple[int, dict]:
                 req = urllib.request.Request(
                     base_url + path,
                     data=json.dumps(payload).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=3.0) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                try:
+                    with urllib.request.urlopen(req, timeout=3.0) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as err:
+                    return err.code, json.loads(err.read().decode("utf-8"))
 
-            code, html = http_get("/")
-            assert code == 200 and "NetChat Suite" in html
+            def http_get(path: str) -> tuple[int, str]:
+                st, _hdrs, body = http_get_raw(path)
+                return st, body
+
+            def http_post(path: str, payload: dict) -> dict:
+                _st, data = http_post_raw(path, payload)
+                return data
+
+            code, hdrs, html = http_get_raw("/")
+            assert code == 200 and "NetChat" in html
+            assert hdrs.get("Cache-Control") == "no-store"
+
+            css_code, css_hdrs, css_body = http_get_raw("/app.css")
+            assert css_code == 200 and "text/css" in css_hdrs.get("Content-Type", "") and "--bg:#081226" in css_body
+            js_code, js_hdrs, js_body = http_get_raw("/app.js")
+            assert js_code == 200 and "javascript" in js_hdrs.get("Content-Type", "") and "pollOnce" in js_body
+
+            trav_code, _th, _tb = http_get_raw("/../server.py")
+            assert trav_code == 404
+            srv_code, _sh, _sb = http_get_raw("/server.py")
+            assert srv_code == 404
 
             wreg = http_post("/api/register", {"user": "webuser", "password": "web123"})
             assert wreg["ok"] is True
@@ -345,6 +371,13 @@ def test_auth_moderation_and_protocols() -> None:
             assert wlogin["ok"] is True and wlogin["sid"]
             wsid = wlogin["sid"]
             c_admin.drain_tcp(0.2)
+
+            u_urls_code, _, _ = http_get_raw(f"/api/urls?sid={wsid}")
+            assert u_urls_code == 403
+            u_pub_code, _ = http_post_raw("/api/public-url", {"sid": wsid})
+            assert u_pub_code == 403
+            u_burst_code, _ = http_post_raw("/api/burst", {"sid": wsid, "mode": "tcp", "loss": 0})
+            assert u_burst_code == 403
 
             wchat = http_post("/api/chat", {"sid": wsid, "text": "Hello from browser!"})
             assert wchat["ok"] is True
@@ -365,19 +398,68 @@ def test_auth_moderation_and_protocols() -> None:
                 ev.get("type") == "chat" and ev.get("sender") == "admin" and ev.get("body") == "Hi webuser!"
                 for ev in poll_data["events"]
             )
+            assert not any(ev.get("type") == "wire" for ev in poll_data["events"])
 
-            c_admin.send_tcp({"type": "mod_action", "action": "ban", "target": "webuser"})
-            ban_web_res = [m for m in c_admin.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            bad_pw_code, bad_pw_res = http_post_raw(
+                "/api/password", {"sid": wsid, "current_password": "wrong", "new_password": "web456"}
+            )
+            assert bad_pw_code == 400 and bad_pw_res["ok"] is False
+            good_pw_code, good_pw_res = http_post_raw(
+                "/api/password", {"sid": wsid, "current_password": "web123", "new_password": "web456"}
+            )
+            assert good_pw_code == 200 and good_pw_res["ok"] is True
+            assert http_post("/api/logout", {"sid": wsid})["ok"] is True
+            assert http_post("/api/login", {"user": "webuser", "password": "web123"})["ok"] is False
+            relogin = http_post("/api/login", {"user": "webuser", "password": "web456"})
+            assert relogin["ok"] is True
+            wsid = relogin["sid"]
+
+            c_admin.close()
+            w_admin_web = http_post("/api/login", {"user": "admin", "password": "admin123"})
+            assert w_admin_web["ok"] is True and w_admin_web["role"] == "admin"
+            asid = w_admin_web["sid"]
+
+            urls_code, _, urls_raw = http_get_raw(f"/api/urls?sid={asid}")
+            urls_json = json.loads(urls_raw)
+            assert urls_code == 200 and urls_json["ok"] is True and urls_json["tcp_port"] == srv.tcp_port
+
+            pub_refused_code, pub_refused = http_post_raw("/api/public-url", {"sid": asid})
+            assert pub_refused_code == 400 and "default admin password" in pub_refused["message"].lower()
+
+            admin_pw_code, admin_pw_res = http_post_raw(
+                "/api/password", {"sid": asid, "current_password": "admin123", "new_password": "newadmin99"}
+            )
+            assert admin_pw_code == 200 and admin_pw_res["ok"] is True
+            assert srv.auth.uses_default_admin_password() is False
+
+            tcp_b_code, tcp_b_res = http_post_raw("/api/burst", {"sid": asid, "mode": "tcp", "loss": 50})
+            assert tcp_b_code == 200 and tcp_b_res["results"] == [True, True, True, True, True]
+            assert tcp_b_res["delivered"] == 5 and tcp_b_res["lost"] == 0
+
+            udp_b_code, udp_b_res = http_post_raw("/api/burst", {"sid": asid, "mode": "udp", "loss": 80})
+            assert udp_b_code == 200 and len(udp_b_res["results"]) == 5 and udp_b_res["simulation"] is True
+
+            http_post("/api/chat", {"sid": wsid, "text": "Wire check msg"})
+            _, admin_poll_raw = http_get(f"/api/poll?sid={asid}")
+            admin_poll = json.loads(admin_poll_raw)
+            assert any(
+                ev.get("type") == "wire" and str(ev.get("payload", "")).startswith("ENC$")
+                for ev in admin_poll["events"]
+            )
+            _, user_poll_raw = http_get(f"/api/poll?sid={wsid}")
+            assert not any(ev.get("type") == "wire" for ev in json.loads(user_poll_raw)["events"])
+
+            ban_web_res = http_post("/api/mod", {"sid": asid, "action": "ban", "target": "webuser"})
             assert ban_web_res["ok"] is True
 
             _, poll_after_ban_raw = http_get(f"/api/poll?sid={wsid}")
             poll_after_ban = json.loads(poll_after_ban_raw)
             assert any(ev.get("type") == "kicked" for ev in poll_after_ban["events"])
 
-            wlogin_blocked = http_post("/api/login", {"user": "webuser", "password": "web123"})
+            wlogin_blocked = http_post("/api/login", {"user": "webuser", "password": "web456"})
             assert wlogin_blocked["ok"] is False and "banned" in wlogin_blocked["message"].lower()
 
-            print("[PASS] 3. Web Join URL: browser register, login, bidirectional chat with TCP client, and live ban kick")
+            print("[PASS] 3. Web UI & Console APIs: static allowlist, URLs/RBAC, password change, burst sim, admin wire events, and live ban kick")
         finally:
             for cl in (c_admin, c_mod, c_reg, c_charlie, c_dave):
                 cl.close()
