@@ -92,3 +92,81 @@ class AuthStore:
             "muted_until": float(rec.get("muted_until", 0.0)),
             "created_at": float(rec.get("created_at", 0.0)),
         }
+
+    def register_user(self, username: str, password: str, role: str = "user") -> tuple[bool, str]:
+        uname = (username or "").strip()
+        if not _USERNAME_RE.match(uname):
+            return False, "Username must be 3-24 characters (letters, numbers, _, ., -)."
+        if not password or len(password) < 4:
+            return False, "Password must be at least 4 characters long."
+        if role not in _VALID_ROLES:
+            return False, "Invalid account role."
+
+        key = uname.lower()
+        with self.lock:
+            if key in self.accounts:
+                return False, f"Username '{uname}' already exists."
+            self.accounts[key] = self._make_record(uname, password, role)
+            self._save_locked()
+        return True, f"Account '{uname}' created successfully."
+
+    def authenticate(self, username: str, password: str) -> tuple[bool, str, dict[str, Any] | None]:
+        uname = (username or "").strip()
+        key = uname.lower()
+        with self.lock:
+            rec = self.accounts.get(key)
+            if rec is None:
+                return False, "Invalid username or password.", None
+
+            expected = rec["password_hash"]
+            actual = self._hash_password(password or "", rec["salt"])
+            if not hmac.compare_digest(expected, actual):
+                return False, "Invalid username or password.", None
+
+            if rec.get("banned", False):
+                return False, "This account has been permanently banned.", None
+
+            now = time.time()
+            susp_until = float(rec.get("suspended_until", 0.0))
+            if susp_until > now:
+                rem = format_remaining(susp_until - now)
+                return False, f"This account is suspended ({rem} remaining).", None
+            if susp_until > 0.0:
+                rec["suspended_until"] = 0.0
+                self._save_locked()
+
+            return True, "Login successful.", self._public_record(rec)
+
+    def check_muted(self, username: str) -> tuple[bool, float]:
+        key = (username or "").strip().lower()
+        with self.lock:
+            rec = self.accounts.get(key)
+            if rec is None:
+                return False, 0.0
+            now = time.time()
+            muted_until = float(rec.get("muted_until", 0.0))
+            if muted_until > now:
+                return True, muted_until - now
+            if muted_until > 0.0:
+                rec["muted_until"] = 0.0
+                self._save_locked()
+            return False, 0.0
+
+    def list_accounts(self) -> list[dict[str, Any]]:
+        now = time.time()
+        with self.lock:
+            changed = False
+            result: list[dict[str, Any]] = []
+            for rec in self.accounts.values():
+                if 0.0 < float(rec.get("suspended_until", 0.0)) <= now:
+                    rec["suspended_until"] = 0.0
+                    changed = True
+                if 0.0 < float(rec.get("muted_until", 0.0)) <= now:
+                    rec["muted_until"] = 0.0
+                    changed = True
+                result.append(self._public_record(rec))
+            if changed:
+                self._save_locked()
+        role_rank = {"admin": 0, "moderator": 1, "user": 2}
+        result.sort(key=lambda r: (role_rank.get(r["role"], 9), r["username"].lower()))
+        return result
