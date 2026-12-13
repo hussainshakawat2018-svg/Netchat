@@ -360,7 +360,7 @@ def test_auth_moderation_and_protocols() -> None:
             assert hdrs.get("Cache-Control") == "no-store"
 
             css_code, css_hdrs, css_body = http_get_raw("/app.css")
-            assert css_code == 200 and "text/css" in css_hdrs.get("Content-Type", "") and "--bg:#081226" in css_body
+            assert css_code == 200 and "text/css" in css_hdrs.get("Content-Type", "") and "--bg:#0C111B" in css_body
             js_code, js_hdrs, js_body = http_get_raw("/app.js")
             assert js_code == 200 and "javascript" in js_hdrs.get("Content-Type", "") and "pollOnce" in js_body
 
@@ -368,6 +368,8 @@ def test_auth_moderation_and_protocols() -> None:
             assert trav_code == 404
             srv_code, _sh, _sb = http_get_raw("/server.py")
             assert srv_code == 404
+            chat_db_code, _ch, _cb = http_get_raw("/chat_db.json")
+            assert chat_db_code == 404
 
             wreg = http_post("/api/register", {"user": "webuser", "password": "web123"})
             assert wreg["ok"] is True
@@ -396,14 +398,21 @@ def test_auth_moderation_and_protocols() -> None:
             c_admin.send_tcp(
                 {"type": "chat", "user": "admin", "enc": True, "body": encrypt_message("Hi webuser!", "netlab2026"), "seq": 500}
             )
-            _, poll_raw = http_get(f"/api/poll?sid={wsid}")
-            poll_data = json.loads(poll_raw)
-            assert poll_data["ok"] is True
+            all_poll_events = []
+            deadline_poll = time.time() + 1.5
+            while time.time() < deadline_poll:
+                _, poll_raw = http_get(f"/api/poll?sid={wsid}")
+                poll_data = json.loads(poll_raw)
+                assert poll_data["ok"] is True
+                all_poll_events.extend(poll_data["events"])
+                if any(ev.get("type") == "chat" and ev.get("sender") == "admin" and ev.get("body") == "Hi webuser!" for ev in all_poll_events):
+                    break
+                time.sleep(0.05)
             assert any(
                 ev.get("type") == "chat" and ev.get("sender") == "admin" and ev.get("body") == "Hi webuser!"
-                for ev in poll_data["events"]
+                for ev in all_poll_events
             )
-            assert not any(ev.get("type") == "wire" for ev in poll_data["events"])
+            assert not any(ev.get("type") == "wire" for ev in all_poll_events)
 
             bad_pw_code, bad_pw_res = http_post_raw(
                 "/api/password", {"sid": wsid, "current_password": "wrong", "new_password": "web456"}
@@ -516,6 +525,30 @@ def test_auth_moderation_and_protocols() -> None:
             assert any(e.get("type") == "chat" and e.get("room") == gid and e.get("body") == "Group hello" for e in gp1)
             assert not any(e.get("body") == "Group hello" for e in gp3)
 
+            rooms_u2 = json.loads(http_get(f"/api/rooms?sid={sid2}")[1])["rooms"]
+            rooms_wu = json.loads(http_get(f"/api/rooms?sid={wsid}")[1])["rooms"]
+            lab_u2 = [r for r in rooms_u2 if r["id"] == "lab"][0]
+            assert lab_u2["last_message"] is not None
+            assert not str(lab_u2["last_message"]["text"]).startswith("ENC$")
+            assert lab_u2["last_message"]["at"] > 0
+            assert lab_u2["unread"] > 0
+
+            grp_wu = [r for r in rooms_wu if r["id"] == gid][0]
+            assert grp_wu["unread"] == 1
+            assert grp_wu["last_message"]["sender"] == "user2" and grp_wu["last_message"]["text"] == "Group hello"
+
+            read_wu = http_post_raw("/api/room/read", {"sid": wsid, "room": gid})
+            assert read_wu[0] == 200 and read_wu[1]["ok"] is True
+            rooms_wu_after = json.loads(http_get(f"/api/rooms?sid={wsid}")[1])["rooms"]
+            assert [r for r in rooms_wu_after if r["id"] == gid][0]["unread"] == 0
+            assert http_post_raw("/api/room/read", {"sid": sid3, "room": gid})[0] == 403
+            assert http_post_raw("/api/room/read", {"sid": sid3, "room": dm_id})[0] == 403
+
+            lab_msgs_data = json.loads(http_get(f"/api/room/messages?sid={wsid}&room=lab")[1])["messages"]
+            lab_ids = [int(m["id"]) for m in lab_msgs_data]
+            assert len(lab_ids) > 1 and lab_ids == sorted(lab_ids) and len(set(lab_ids)) == len(lab_ids)
+            assert all(float(m.get("at", 0)) > 0 for m in lab_msgs_data)
+
             add_res = http_post_raw("/api/groups/add", {"sid": wsid, "room": gid, "user": "user3"})
             assert add_res[0] == 200 and add_res[1]["ok"] is True
             u3_hist = json.loads(http_get_raw(f"/api/room/messages?sid={sid3}&room={gid}")[2])
@@ -553,15 +586,42 @@ def test_auth_moderation_and_protocols() -> None:
         srv2 = ChatServer(host="127.0.0.1", tcp_port=0, udp_port=0, http_port=0, db_path=db_file)
         srv2.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{srv2.http_port}/api/session?sid={asid}", timeout=3.0) as resp2:
+            b2 = f"http://127.0.0.1:{srv2.http_port}"
+            with urllib.request.urlopen(b2 + f"/api/session?sid={asid}", timeout=3.0) as resp2:
                 r2_data = json.loads(resp2.read().decode("utf-8"))
                 assert resp2.status == 200 and r2_data["ok"] is True and r2_data["user"] == "admin"
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{srv2.http_port}/api/session?sid={wsid}", timeout=3.0)
+                urllib.request.urlopen(b2 + f"/api/session?sid={wsid}", timeout=3.0)
                 raise AssertionError("Banned session should not survive restart")
             except urllib.error.HTTPError as err2:
                 assert err2.code == 401
-            print("[PASS] 4. Web session persistence across server restart (active kept, banned excluded)")
+
+            with urllib.request.urlopen(b2 + f"/api/room/messages?sid={sid2}&room={dm_id}", timeout=3.0) as r_dm:
+                dm_hist2 = json.loads(r_dm.read().decode("utf-8"))["messages"]
+                assert any(m.get("body") == "Secret DM text" and m.get("id", 0) > 0 and m.get("at", 0) > 0 for m in dm_hist2)
+
+            with urllib.request.urlopen(b2 + f"/api/room/messages?sid={sid2}&room={gid}", timeout=3.0) as r_grp:
+                grp_hist2 = json.loads(r_grp.read().decode("utf-8"))["messages"]
+                assert any(m.get("body") == "Group hello" for m in grp_hist2)
+
+            with urllib.request.urlopen(b2 + f"/api/rooms?sid={sid2}", timeout=3.0) as r_rooms2:
+                rooms2 = json.loads(r_rooms2.read().decode("utf-8"))["rooms"]
+                assert [r for r in rooms2 if r["id"] == "lab"][0]["unread"] > 0
+                assert [r for r in rooms2 if r["id"] == dm_id][0]["last_message"]["text"] == "Secret DM text"
+
+            try:
+                urllib.request.urlopen(b2 + f"/api/room/messages?sid={sid3}&room={gid}", timeout=3.0)
+                raise AssertionError("Removed member should stay refused after restart")
+            except urllib.error.HTTPError as err3:
+                assert err3.code == 403
+
+            try:
+                urllib.request.urlopen(b2 + "/chat_db.json", timeout=3.0)
+                raise AssertionError("chat_db.json must not be served over HTTP")
+            except urllib.error.HTTPError as err4:
+                assert err4.code == 404
+
+            print("[PASS] 4. Session, chat history, DM/group membership, and unread receipts persist across restart")
         finally:
             srv2.stop()
 

@@ -3,4 +3,5 @@ __pycache__/
 *$py.class
 users_db.json
 sessions_db.json
+chat_db.json
 .idea/

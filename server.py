@@ -75,6 +75,7 @@ class ChatServer:
 
         resolved_db = Path(db_path) if db_path else (Path(__file__).resolve().parent / "users_db.json")
         self.sessions_path = resolved_db.parent / "sessions_db.json"
+        self.chat_db_path = resolved_db.parent / "chat_db.json"
         self.auth = AuthStore(resolved_db)
 
         self.clients: dict[socket.socket, dict[str, Any]] = {}
@@ -82,10 +83,13 @@ class ChatServer:
         self.web_sessions: dict[str, dict[str, Any]] = {}
         self.web_lock = threading.Lock()
         self.sessions_io_lock = threading.Lock()
+        self.chat_io_lock = threading.Lock()
         self.rooms_lock = threading.Lock()
         self.groups: dict[str, dict[str, Any]] = {}
         self.dm_pairs: dict[str, tuple[str, str]] = {}
         self.room_history: dict[str, deque[dict[str, Any]]] = {"lab": deque(maxlen=120)}
+        self.read_receipts: dict[str, dict[str, int]] = {}
+        self.next_msg_id: int = 1
         self.log_history: deque[str] = deque(maxlen=200)
         self.log_lock = threading.Lock()
         self.running = False
@@ -98,6 +102,7 @@ class ChatServer:
         self._reaper_thread: threading.Thread | None = None
         self._tunnel_proc: subprocess.Popen | None = None
         self._tunnel_lock = threading.Lock()
+        self._load_chat_db()
         self._load_web_sessions()
 
     def start(self) -> None:
@@ -149,6 +154,7 @@ class ChatServer:
         with self.lock:
             client_sockets = list(self.clients.keys())
             self.clients.clear()
+        self._save_chat_db()
         self._save_web_sessions()
         with self.web_lock:
             self.web_sessions.clear()
@@ -295,12 +301,132 @@ class ChatServer:
             copy.setdefault("room", "lab")
         return copy
 
+    def _next_msg_id_locked(self) -> int:
+        mid = self.next_msg_id
+        self.next_msg_id += 1
+        return mid
+
+    def _save_chat_db(self) -> None:
+        with self.rooms_lock:
+            snapshot = {
+                "next_msg_id": self.next_msg_id,
+                "groups": {
+                    gid: {
+                        "id": grp["id"],
+                        "name": grp["name"],
+                        "creator": grp["creator"],
+                        "members": sorted(grp["members"]),
+                        "created_at": float(grp.get("created_at", time.time())),
+                    }
+                    for gid, grp in self.groups.items()
+                },
+                "dm_pairs": {rid: [pair[0], pair[1]] for rid, pair in self.dm_pairs.items()},
+                "room_history": {
+                    rid: list(hist)[-120:]
+                    for rid, hist in self.room_history.items()
+                },
+                "read_receipts": {
+                    ukey: dict(rmap)
+                    for ukey, rmap in self.read_receipts.items()
+                },
+            }
+        with self.chat_io_lock:
+            try:
+                self.chat_db_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = self.chat_db_path.with_suffix(".tmp")
+                tmp_path.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False), encoding="utf-8")
+                tmp_path.replace(self.chat_db_path)
+            except OSError:
+                pass
+
+    def _load_chat_db(self) -> None:
+        if not self.chat_db_path.exists():
+            return
+        try:
+            raw = json.loads(self.chat_db_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(raw, dict):
+            return
+        max_id = 0
+        groups_loaded: dict[str, dict[str, Any]] = {}
+        raw_groups = raw.get("groups", {})
+        if isinstance(raw_groups, dict):
+            for gid, grp in raw_groups.items():
+                if not isinstance(gid, str) or not isinstance(grp, dict):
+                    continue
+                members_raw = grp.get("members", [])
+                if not isinstance(members_raw, list):
+                    continue
+                members_set = {str(m).strip().lower() for m in members_raw if str(m).strip()}
+                if not members_set:
+                    continue
+                groups_loaded[gid] = {
+                    "id": gid,
+                    "name": str(grp.get("name", "Group")),
+                    "creator": str(grp.get("creator", "")),
+                    "members": members_set,
+                    "created_at": float(grp.get("created_at", time.time()) or time.time()),
+                }
+
+        dms_loaded: dict[str, tuple[str, str]] = {}
+        raw_dms = raw.get("dm_pairs", {})
+        if isinstance(raw_dms, dict):
+            for rid, pair in raw_dms.items():
+                if isinstance(rid, str) and isinstance(pair, list) and len(pair) == 2:
+                    dms_loaded[rid] = (str(pair[0]).lower(), str(pair[1]).lower())
+
+        hist_loaded: dict[str, deque[dict[str, Any]]] = {"lab": deque(maxlen=120)}
+        raw_hist = raw.get("room_history", {})
+        if isinstance(raw_hist, dict):
+            for rid, msgs in raw_hist.items():
+                if not isinstance(rid, str) or not isinstance(msgs, list):
+                    continue
+                dq: deque[dict[str, Any]] = deque(maxlen=120)
+                for m in msgs[-120:]:
+                    if isinstance(m, dict):
+                        item = dict(m)
+                        mid = int(item.get("id", 0) or 0)
+                        if mid > max_id:
+                            max_id = mid
+                        dq.append(item)
+                hist_loaded[rid] = dq
+
+        reads_loaded: dict[str, dict[str, int]] = {}
+        raw_reads = raw.get("read_receipts", {})
+        if isinstance(raw_reads, dict):
+            for ukey, rmap in raw_reads.items():
+                if isinstance(ukey, str) and isinstance(rmap, dict):
+                    reads_loaded[ukey.lower()] = {
+                        str(r): int(v or 0)
+                        for r, v in rmap.items()
+                        if isinstance(r, str)
+                    }
+
+        with self.rooms_lock:
+            self.groups = groups_loaded
+            self.dm_pairs = dms_loaded
+            self.room_history = hist_loaded
+            self.read_receipts = reads_loaded
+            stored_next = int(raw.get("next_msg_id", 1) or 1)
+            self.next_msg_id = max(stored_next, max_id + 1, 1)
+
     def _queue_web_broadcast(self, payload: dict[str, Any]) -> None:
         web_ev = self._to_web_event(payload)
+        saved_room = False
         if web_ev.get("type") in ("chat", "system"):
             with self.rooms_lock:
+                web_ev["id"] = self._next_msg_id_locked()
+                web_ev["at"] = float(web_ev.get("at") or time.time())
                 hist = self.room_history.setdefault("lab", deque(maxlen=120))
                 hist.append(dict(web_ev))
+                if web_ev.get("type") == "chat" and web_ev.get("sender"):
+                    skey = str(web_ev["sender"]).lower()
+                    ureads = self.read_receipts.setdefault(skey, {})
+                    ureads["lab"] = max(int(ureads.get("lab", 0)), int(web_ev["id"]))
+            saved_room = True
+        if saved_room:
+            self._save_chat_db()
         wire_ev: dict[str, Any] | None = None
         if payload.get("type") == "chat" and str(payload.get("body", "")).startswith("ENC$"):
             wire_ev = {
@@ -721,12 +847,49 @@ class ChatServer:
 
     def _send_room_event(self, room_id: str, event: dict[str, Any], target_keys: set[str]) -> None:
         with self.rooms_lock:
+            event["id"] = self._next_msg_id_locked()
+            event["at"] = float(event.get("at") or time.time())
             hist = self.room_history.setdefault(room_id, deque(maxlen=120))
             hist.append(dict(event))
+            if event.get("type") == "chat" and event.get("sender"):
+                skey = str(event["sender"]).lower()
+                ureads = self.read_receipts.setdefault(skey, {})
+                ureads[room_id] = max(int(ureads.get(room_id, 0)), int(event["id"]))
+        self._save_chat_db()
         with self.web_lock:
             for sess in self.web_sessions.values():
                 if not sess.get("kicked") and sess["user"].lower() in target_keys:
                     sess["events"].append(dict(event))
+
+    def _readable_preview_text(self, ev: dict[str, Any]) -> str:
+        raw = str(ev.get("body", "") if ev.get("type") == "chat" else ev.get("text", ""))
+        if raw.startswith("ENC$"):
+            ok, plain = decrypt_message(raw, _SHARED_WEB_KEY)
+            return plain if ok else "[Encrypted message]"
+        return raw
+
+    def _room_summary_locked(self, rid: str, self_key: str) -> tuple[dict[str, Any] | None, int]:
+        hist = self.room_history.get(rid)
+        if not hist:
+            return None, 0
+        last_read = int(self.read_receipts.get(self_key, {}).get(rid, 0))
+        unread = 0
+        for m in hist:
+            if m.get("type") == "chat":
+                mid = int(m.get("id", 0) or 0)
+                sender = str(m.get("sender", "")).lower()
+                if mid > last_read and sender != self_key:
+                    unread += 1
+        last_ev = hist[-1]
+        is_chat = last_ev.get("type") == "chat"
+        last_msg = {
+            "id": int(last_ev.get("id", 0) or 0),
+            "sender": str(last_ev.get("sender", "")) if is_chat else "",
+            "text": self._readable_preview_text(last_ev),
+            "at": float(last_ev.get("at", 0.0) or 0.0),
+            "is_system": not is_chat,
+        }
+        return last_msg, unread
 
     def _account_display_map(self) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
         accounts = self.auth.list_accounts()
@@ -761,32 +924,82 @@ class ChatServer:
 
         dms: list[dict[str, Any]] = []
         groups: list[dict[str, Any]] = []
+        rooms: list[dict[str, Any]] = []
         with self.rooms_lock:
+            lab_last, lab_unread = self._room_summary_locked("lab", self_key)
+            rooms.append(
+                {
+                    "id": "lab",
+                    "kind": "lab",
+                    "name": "Lab room",
+                    "online": True,
+                    "last_message": lab_last,
+                    "unread": lab_unread,
+                    "sort_at": float(lab_last["at"]) if lab_last else 0.0,
+                }
+            )
             for rid, (ka, kb) in self.dm_pairs.items():
                 if self_key in (ka, kb):
                     peer_key = kb if self_key == ka else ka
                     peer_name = display_map.get(peer_key, peer_key)
                     peer_online = bool(acct_map.get(peer_key, {}).get("online", False))
-                    dms.append({"id": rid, "peer": peer_name, "online": peer_online})
+                    last_msg, unread = self._room_summary_locked(rid, self_key)
+                    dm_obj = {
+                        "id": rid,
+                        "peer": peer_name,
+                        "online": peer_online,
+                        "last_message": last_msg,
+                        "unread": unread,
+                    }
+                    dms.append(dm_obj)
+                    rooms.append(
+                        {
+                            "id": rid,
+                            "kind": "dm",
+                            "name": peer_name,
+                            "peer": peer_name,
+                            "online": peer_online,
+                            "last_message": last_msg,
+                            "unread": unread,
+                            "sort_at": float(last_msg["at"]) if last_msg else 0.0,
+                        }
+                    )
             for grp in self.groups.values():
                 if self_key in grp["members"]:
                     member_names = sorted(
                         [display_map.get(m, m) for m in grp["members"]],
                         key=str.lower,
                     )
-                    groups.append(
+                    last_msg, unread = self._room_summary_locked(grp["id"], self_key)
+                    sort_at = float(last_msg["at"]) if last_msg else float(grp.get("created_at", 0.0))
+                    grp_obj = {
+                        "id": grp["id"],
+                        "name": grp["name"],
+                        "creator": grp["creator"],
+                        "members": member_names,
+                        "member_count": len(member_names),
+                        "last_message": last_msg,
+                        "unread": unread,
+                    }
+                    groups.append(grp_obj)
+                    rooms.append(
                         {
                             "id": grp["id"],
+                            "kind": "group",
                             "name": grp["name"],
                             "creator": grp["creator"],
                             "members": member_names,
                             "member_count": len(member_names),
+                            "last_message": last_msg,
+                            "unread": unread,
+                            "sort_at": sort_at,
                         }
                     )
 
         dms.sort(key=lambda d: d["peer"].lower())
         groups.sort(key=lambda g: g["name"].lower())
-        return 200, {"ok": True, "users": users, "dms": dms, "groups": groups}
+        rooms.sort(key=lambda r: (-(r["sort_at"]), 0 if r["id"] == "lab" else 1, r["name"].lower()))
+        return 200, {"ok": True, "users": users, "dms": dms, "groups": groups, "rooms": rooms}
 
     def handle_web_create_group(self, sid: str, name: str, members: list[str]) -> tuple[int, dict[str, Any]]:
         code, snap, err = self._require_web_session(sid, admin_only=False)
@@ -903,9 +1116,63 @@ class ChatServer:
                 "ts": time.strftime("%H:%M:%S"),
             }
             self._send_room_event(rid, sys_ev, remaining_keys)
+        else:
+            self._save_chat_db()
         self._push_rooms_to_users(remaining_keys | {caller_key})
         self._log(f"[GROUP] {snap['user']} left '{gname}'")
         return 200, {"ok": True, "message": f"Left {gname}."}
+
+    def handle_web_room_read(
+        self,
+        sid: str,
+        room_id: str,
+        last_id: Any = None,
+    ) -> tuple[int, dict[str, Any]]:
+        code, snap, err = self._require_web_session(sid, admin_only=False)
+        if code != 200 or snap is None:
+            return code, {"ok": False, "message": err}
+        rid = (room_id or "lab").strip()
+        caller_key = snap["user"].lower()
+        canon_rid = rid
+
+        if rid == "lab":
+            canon_rid = "lab"
+        elif rid.startswith("dm:"):
+            parts = rid.split(":")
+            if len(parts) != 3 or not parts[1] or not parts[2] or parts[1] == parts[2]:
+                return 400, {"ok": False, "message": "Invalid DM room."}
+            if caller_key not in (parts[1], parts[2]):
+                return 403, {"ok": False, "message": "Access denied to private messages."}
+            display_map, _ = self._account_display_map()
+            if parts[1] not in display_map or parts[2] not in display_map:
+                return 404, {"ok": False, "message": "DM recipient not found."}
+            canon_rid = dm_room_id(parts[1], parts[2])
+        elif rid.startswith("grp:"):
+            with self.rooms_lock:
+                grp = self.groups.get(rid)
+                if grp is None:
+                    return 404, {"ok": False, "message": "Group not found."}
+                if caller_key not in grp["members"]:
+                    return 403, {"ok": False, "message": "You are not a member of this group."}
+        else:
+            return 400, {"ok": False, "message": "Unknown room."}
+
+        with self.rooms_lock:
+            hist = self.room_history.get(canon_rid)
+            latest_id = int(hist[-1].get("id", 0) or 0) if hist else 0
+            target_id = latest_id
+            if last_id is not None:
+                try:
+                    req_id = int(last_id)
+                    if 0 <= req_id < latest_id:
+                        target_id = req_id
+                except (TypeError, ValueError):
+                    pass
+            ureads = self.read_receipts.setdefault(caller_key, {})
+            new_val = max(int(ureads.get(canon_rid, 0)), target_id)
+            ureads[canon_rid] = new_val
+        self._save_chat_db()
+        return 200, {"ok": True, "room": canon_rid, "last_read_id": new_val}
 
     def handle_web_room_messages(self, sid: str, room_id: str) -> tuple[int, dict[str, Any]]:
         code, snap, err = self._require_web_session(sid, admin_only=False)
@@ -929,8 +1196,15 @@ class ChatServer:
             if parts[1] not in display_map or parts[2] not in display_map:
                 return 404, {"ok": False, "message": "DM recipient not found."}
             canon_rid = dm_room_id(parts[1], parts[2])
+            a_key, b_key = sorted([parts[1], parts[2]])
             with self.rooms_lock:
+                is_new_dm = canon_rid not in self.dm_pairs
+                if is_new_dm:
+                    self.dm_pairs[canon_rid] = (a_key, b_key)
                 msgs = list(self.room_history.get(canon_rid, []))
+            if is_new_dm:
+                self._save_chat_db()
+                self._push_rooms_to_users({a_key, b_key})
             return 200, {"ok": True, "room": canon_rid, "messages": msgs}
 
         if rid.startswith("grp:"):

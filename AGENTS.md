@@ -13,12 +13,14 @@ A computer networking lab project: TCP + UDP chat server, Tkinter desktop client
 - Browser messages travel as plain HTTP to the server. Never label the web chat "end-to-end encrypted".
 
 ## Design source
-design/*.dc.html are visual references. Copy their layout, CSS values and motion. Ignore support.js, x-dc, sc-for, sc-if and {{ }} syntax. The names, messages and log lines in them are sample data.
+design/*.dc.html are references for layout and motion only, not colour. Ignore support.js, x-dc, sc-for, sc-if and {{ }} syntax. The names, messages and log lines in them are sample data.
 
 ## Tokens
-- Background #081226 with three blurred drifting orbs: #2F6FE8, #0F8F84, #C2503F (14s, alternate).
-- Text #F4F8FF, muted #B8C6E3, primary #1466E0, secure/ok #7CF0D6, packet ok #4FE0C2, lost #FF8A72, danger #B83A2A.
-- Glass: linear-gradient(160deg, rgba(255,255,255,.14), rgba(255,255,255,.06)); backdrop-filter blur(28px) saturate(180%) plus -webkit- prefix; 1px rgba(255,255,255,.18) border; inset 0 1px 0 rgba(255,255,255,.28) and 0 24px 60px rgba(0,0,0,.32).
+- All colours live in CSS variables on `:root` / `[data-theme="dark"]` and `[data-theme="light"]`, with no hard-coded colours in component rules or JS.
+- Dark: bg `#0C111B`, surface `#171F2F`, glass `rgba(255,255,255,.07)`, border `rgba(255,255,255,.12)`, text `#EEF2F8`, muted `#9AA6BC`, primary `#2F6BDE`, ok `#4FD1B5`, danger `#C0382B`.
+- Light: bg `#EEF1F6`, surface `#FFFFFF`, glass `rgba(255,255,255,.72)`, border `rgba(15,23,42,.10)`, text `#121826`, muted `#55617A`, primary `#1F5FD1`, ok `#0A6E5A`, danger `#B3261E`, soft shadows.
+- Background: two faint orbs (blue `#2F6FE8` and teal `#0F8F84`, 14s alternate). Dark orb opacity `.22`, light `.14`.
+- Outgoing bubbles use primary with white text; incoming bubbles use surface.
 - Radii: panels 30px, bubbles 24px, avatars 14px, buttons and inputs fully round. Controls at least 44px tall.
 - Font: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif.
 
@@ -27,4 +29,4 @@ design/*.dc.html are visual references. Copy their layout, CSS values and motion
 - Segmented control thumb slides .55s cubic-bezier(.34,1.45,.5,1).
 - New message or panel: from opacity 0, translateY(18px) scale(.85); .6s cubic-bezier(.34,1.56,.64,1). Animate only newly added items, never on each poll.
 - Animate transform and opacity only. Honour prefers-reduced-motion.
-- Fallback: if backdrop-filter is unsupported, use a solid #17264A panel.
+- Fallback: if backdrop-filter is unsupported, use `--surface` instead of glass transparency.

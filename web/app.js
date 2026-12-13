@@ -1,7 +1,15 @@
 (function () {
   "use strict";
 
+  const THEME_KEY = "netchat.theme";
+  const STORE_SID = "netchat.sid";
+  const STORE_ROOM = "netchat.room";
+  const STORE_VIEW = "netchat.view";
+  const STORE_IN_CHAT = "netchat.inChat";
+  const STORE_CONSOLE_TAB = "netchat.consoleTab";
+
   const state = {
+    themePref: "system",
     isRegister: false,
     sid: "",
     user: "",
@@ -9,14 +17,20 @@
     createdAt: 0,
     sessionStartedAt: 0,
     activeView: "chat",
+    consoleTab: "overview",
     activeRoom: "lab",
+    inConversation: false,
+    activeSheet: "",
+    newMode: "dm",
     protoMode: "tcp",
+    udpLoss: 30,
     onlineUsers: [],
     accounts: [],
     allUsers: [],
+    rooms: [],
     dms: [],
     groups: [],
-    unread: {},
+    allLogs: [],
     selectedPerson: "",
     pendingBanTarget: "",
     pollTimer: null,
@@ -24,12 +38,162 @@
     serverOffset: 0,
     burstRun: 0,
     publicUrlActive: false,
-    logLines: 0
+    darkQuery: window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null
   };
 
-  const STORE_SID = "netchat.sid";
-  const STORE_ROOM = "netchat.room";
-  const STORE_VIEW = "netchat.view";
+  const el = {
+    authScreen: document.getElementById("authScreen"),
+    appShell: document.getElementById("appShell"),
+    metaThemeColor: document.getElementById("metaThemeColor"),
+    authThemeSeg: document.getElementById("authThemeSeg"),
+    profileThemeSeg: document.getElementById("profileThemeSeg"),
+
+    authSeg: document.getElementById("authSeg"),
+    tabSignIn: document.getElementById("tabSignIn"),
+    tabRegister: document.getElementById("tabRegister"),
+    authForm: document.getElementById("authForm"),
+    authUser: document.getElementById("authUser"),
+    authPass: document.getElementById("authPass"),
+    authConfirm: document.getElementById("authConfirm"),
+    authStatus: document.getElementById("authStatus"),
+    authSubmit: document.getElementById("authSubmit"),
+
+    topNav: document.getElementById("topNav"),
+    navBrand: document.getElementById("navBrand"),
+    navIdentity: document.getElementById("navIdentity"),
+    navProfileBtn: document.getElementById("navProfileBtn"),
+    viewSeg: document.getElementById("viewSeg"),
+    tabChatView: document.getElementById("tabChatView"),
+    tabConsoleView: document.getElementById("tabConsoleView"),
+
+    mobileTabBar: document.getElementById("mobileTabBar"),
+    mobTabChats: document.getElementById("mobTabChats"),
+    mobTabConsole: document.getElementById("mobTabConsole"),
+
+    chatView: document.getElementById("chatView"),
+    chatListPane: document.getElementById("chatListPane"),
+    myAvatarBtn: document.getElementById("myAvatarBtn"),
+    myAvatar: document.getElementById("myAvatar"),
+    newChatBtn: document.getElementById("newChatBtn"),
+    chatSearchInput: document.getElementById("chatSearchInput"),
+    chatList: document.getElementById("chatList"),
+
+    convPane: document.getElementById("convPane"),
+    convBackBtn: document.getElementById("convBackBtn"),
+    convTitleBtn: document.getElementById("convTitleBtn"),
+    convAvatar: document.getElementById("convAvatar"),
+    convOnlineDot: document.getElementById("convOnlineDot"),
+    convTitle: document.getElementById("convTitle"),
+    convSubtitle: document.getElementById("convSubtitle"),
+    connBadge: document.getElementById("connBadge"),
+    msgList: document.getElementById("msgList"),
+    mutedBanner: document.getElementById("mutedBanner"),
+    chatForm: document.getElementById("chatForm"),
+    chatInput: document.getElementById("chatInput"),
+    sendBtn: document.getElementById("sendBtn"),
+
+    consoleView: document.getElementById("consoleView"),
+    consoleSeg: document.getElementById("consoleSeg"),
+    consolePanelOverview: document.getElementById("consolePanelOverview"),
+    consolePanelPeople: document.getElementById("consolePanelPeople"),
+    consolePanelLab: document.getElementById("consolePanelLab"),
+    consolePanelLog: document.getElementById("consolePanelLog"),
+
+    consolePorts: document.getElementById("consolePorts"),
+    consoleUrlText: document.getElementById("consoleUrlText"),
+    consolePublicUrlText: document.getElementById("consolePublicUrlText"),
+    copyUrlBtn: document.getElementById("copyUrlBtn"),
+    publicUrlBtn: document.getElementById("publicUrlBtn"),
+    urlStatus: document.getElementById("urlStatus"),
+
+    pwForm: document.getElementById("pwForm"),
+    pwCurrent: document.getElementById("pwCurrent"),
+    pwNew: document.getElementById("pwNew"),
+    pwConfirm: document.getElementById("pwConfirm"),
+    pwStatus: document.getElementById("pwStatus"),
+
+    peopleCountBadge: document.getElementById("peopleCountBadge"),
+    peopleSearchInput: document.getElementById("peopleSearchInput"),
+    peopleList: document.getElementById("peopleList"),
+    personActionsSlotDesktop: document.getElementById("personActionsSlotDesktop"),
+    personActionsSlotSheet: document.getElementById("personActionsSlotSheet"),
+    personEmptyHint: document.getElementById("personEmptyHint"),
+    personActionsCard: document.getElementById("personActionsCard"),
+    personCloseBtn: document.getElementById("personCloseBtn"),
+    selectedPersonTitle: document.getElementById("selectedPersonTitle"),
+    selectedPersonBadges: document.getElementById("selectedPersonBadges"),
+    adminDurWrap: document.getElementById("adminDurWrap"),
+    adminDurSelect: document.getElementById("adminDurSelect"),
+    adminModButtons: document.getElementById("adminModButtons"),
+    actSuspendBtn: document.getElementById("actSuspendBtn"),
+    actMuteBtn: document.getElementById("actMuteBtn"),
+    actRoleBtn: document.getElementById("actRoleBtn"),
+    actBanBtn: document.getElementById("actBanBtn"),
+    banConfirmBox: document.getElementById("banConfirmBox"),
+    banConfirmText: document.getElementById("banConfirmText"),
+    confirmBanYes: document.getElementById("confirmBanYes"),
+    confirmBanNo: document.getElementById("confirmBanNo"),
+    adminActionStatus: document.getElementById("adminActionStatus"),
+
+    protoSeg: document.getElementById("protoSeg"),
+    tabTcpMode: document.getElementById("tabTcpMode"),
+    tabUdpMode: document.getElementById("tabUdpMode"),
+    lossSlider: document.getElementById("lossSlider"),
+    lossValue: document.getElementById("lossValue"),
+    laneTrack: document.getElementById("laneTrack"),
+    burstResult: document.getElementById("burstResult"),
+    burstBtn: document.getElementById("burstBtn"),
+    wirePayload: document.getElementById("wirePayload"),
+
+    logFilterInput: document.getElementById("logFilterInput"),
+    clearLogFilterBtn: document.getElementById("clearLogFilterBtn"),
+    liveLogBox: document.getElementById("liveLogBox"),
+
+    sheetBackdrop: document.getElementById("sheetBackdrop"),
+    profileSheet: document.getElementById("profileSheet"),
+    profileAvatar: document.getElementById("profileAvatar"),
+    profileName: document.getElementById("profileName"),
+    profileMeta: document.getElementById("profileMeta"),
+    profileCloseBtn: document.getElementById("profileCloseBtn"),
+    profileStatusLine: document.getElementById("profileStatusLine"),
+    profileSinceLine: document.getElementById("profileSinceLine"),
+    modPanel: document.getElementById("modPanel"),
+    modUserSelect: document.getElementById("modUserSelect"),
+    modDurSelect: document.getElementById("modDurSelect"),
+    modSuspendBtn: document.getElementById("modSuspendBtn"),
+    modUnsuspendBtn: document.getElementById("modUnsuspendBtn"),
+    modStatus: document.getElementById("modStatus"),
+    logoutBtn: document.getElementById("logoutBtn"),
+
+    newSheet: document.getElementById("newSheet"),
+    newCloseBtn: document.getElementById("newCloseBtn"),
+    newModeSeg: document.getElementById("newModeSeg"),
+    tabNewDm: document.getElementById("tabNewDm"),
+    tabNewGroup: document.getElementById("tabNewGroup"),
+    newDmSection: document.getElementById("newDmSection"),
+    dmSearchInput: document.getElementById("dmSearchInput"),
+    dmPickList: document.getElementById("dmPickList"),
+    createGroupForm: document.getElementById("createGroupForm"),
+    groupNameInput: document.getElementById("groupNameInput"),
+    groupMemberChips: document.getElementById("groupMemberChips"),
+    groupCreateStatus: document.getElementById("groupCreateStatus"),
+
+    groupInfoSheet: document.getElementById("groupInfoSheet"),
+    groupInfoName: document.getElementById("groupInfoName"),
+    groupInfoMeta: document.getElementById("groupInfoMeta"),
+    groupInfoCloseBtn: document.getElementById("groupInfoCloseBtn"),
+    groupMembersList: document.getElementById("groupMembersList"),
+    groupAddSelect: document.getElementById("groupAddSelect"),
+    groupAddBtn: document.getElementById("groupAddBtn"),
+    groupActionStatus: document.getElementById("groupActionStatus"),
+    groupLeaveBtn: document.getElementById("groupLeaveBtn"),
+
+    personSheet: document.getElementById("personSheet")
+  };
+
+  function isDesktop() {
+    return window.innerWidth >= 800;
+  }
 
   function storageGet(store, key) {
     try {
@@ -51,26 +215,35 @@
     } catch (_e) {}
   }
 
-  function saveStoredSession(sid, room, view) {
+  function saveStoredSession(sid, room, view, inChat) {
     const r = room || "lab";
     const v = view || "chat";
+    const ic = inChat ? "1" : "0";
     storageSet(window.sessionStorage, STORE_SID, sid);
     storageSet(window.sessionStorage, STORE_ROOM, r);
     storageSet(window.sessionStorage, STORE_VIEW, v);
+    storageSet(window.sessionStorage, STORE_IN_CHAT, ic);
     storageSet(window.localStorage, STORE_SID, sid);
     storageSet(window.localStorage, STORE_ROOM, r);
     storageSet(window.localStorage, STORE_VIEW, v);
+    storageSet(window.localStorage, STORE_IN_CHAT, ic);
   }
 
-  function saveStoredNav(room, view) {
+  function saveStoredNav() {
     if (!state.sid) return;
-    const r = room || "lab";
-    const v = view || "chat";
+    const r = state.activeRoom || "lab";
+    const v = state.activeView || "chat";
+    const ic = state.inConversation ? "1" : "0";
+    const ct = state.consoleTab || "overview";
     storageSet(window.sessionStorage, STORE_ROOM, r);
     storageSet(window.sessionStorage, STORE_VIEW, v);
+    storageSet(window.sessionStorage, STORE_IN_CHAT, ic);
+    storageSet(window.sessionStorage, STORE_CONSOLE_TAB, ct);
     if (storageGet(window.localStorage, STORE_SID) === state.sid) {
       storageSet(window.localStorage, STORE_ROOM, r);
       storageSet(window.localStorage, STORE_VIEW, v);
+      storageSet(window.localStorage, STORE_IN_CHAT, ic);
+      storageSet(window.localStorage, STORE_CONSOLE_TAB, ct);
     }
   }
 
@@ -80,14 +253,18 @@
       return {
         sid: ssSid,
         room: storageGet(window.sessionStorage, STORE_ROOM) || "lab",
-        view: storageGet(window.sessionStorage, STORE_VIEW) || "chat"
+        view: storageGet(window.sessionStorage, STORE_VIEW) || "chat",
+        inChat: storageGet(window.sessionStorage, STORE_IN_CHAT) === "1",
+        consoleTab: storageGet(window.sessionStorage, STORE_CONSOLE_TAB) || "overview"
       };
     }
     const lsSid = storageGet(window.localStorage, STORE_SID);
     return {
       sid: lsSid,
       room: storageGet(window.localStorage, STORE_ROOM) || "lab",
-      view: storageGet(window.localStorage, STORE_VIEW) || "chat"
+      view: storageGet(window.localStorage, STORE_VIEW) || "chat",
+      inChat: storageGet(window.localStorage, STORE_IN_CHAT) === "1",
+      consoleTab: storageGet(window.localStorage, STORE_CONSOLE_TAB) || "overview"
     };
   }
 
@@ -95,115 +272,72 @@
     storageRemove(window.sessionStorage, STORE_SID);
     storageRemove(window.sessionStorage, STORE_ROOM);
     storageRemove(window.sessionStorage, STORE_VIEW);
+    storageRemove(window.sessionStorage, STORE_IN_CHAT);
+    storageRemove(window.sessionStorage, STORE_CONSOLE_TAB);
     const lsSid = storageGet(window.localStorage, STORE_SID);
     if (!targetSid || !lsSid || lsSid === targetSid) {
       storageRemove(window.localStorage, STORE_SID);
       storageRemove(window.localStorage, STORE_ROOM);
       storageRemove(window.localStorage, STORE_VIEW);
+      storageRemove(window.localStorage, STORE_IN_CHAT);
+      storageRemove(window.localStorage, STORE_CONSOLE_TAB);
     }
   }
 
-  const el = {
-    authScreen: document.getElementById("authScreen"),
-    appShell: document.getElementById("appShell"),
-    authSeg: document.getElementById("authSeg"),
-    tabSignIn: document.getElementById("tabSignIn"),
-    tabRegister: document.getElementById("tabRegister"),
-    authForm: document.getElementById("authForm"),
-    authUser: document.getElementById("authUser"),
-    authPass: document.getElementById("authPass"),
-    authConfirm: document.getElementById("authConfirm"),
-    authStatus: document.getElementById("authStatus"),
-    authSubmit: document.getElementById("authSubmit"),
+  function resolveTheme(pref) {
+    if (pref === "light" || pref === "dark") return pref;
+    if (state.darkQuery && !state.darkQuery.matches) return "light";
+    return "dark";
+  }
 
-    adminNav: document.getElementById("adminNav"),
-    navBrand: document.getElementById("navBrand"),
-    navIdentity: document.getElementById("navIdentity"),
-    viewSeg: document.getElementById("viewSeg"),
-    tabChatView: document.getElementById("tabChatView"),
-    tabConsoleView: document.getElementById("tabConsoleView"),
-    adminLogoutBtn: document.getElementById("adminLogoutBtn"),
+  function syncThemeSeg(segNode, pref) {
+    if (!segNode) return;
+    const order = ["system", "light", "dark"];
+    const idx = Math.max(0, order.indexOf(pref));
+    segNode.dataset.idx = String(idx);
+    for (const btn of segNode.querySelectorAll("button[data-theme-choice]")) {
+      btn.setAttribute("aria-selected", String(btn.dataset.themeChoice === pref));
+    }
+  }
 
-    chatView: document.getElementById("chatView"),
-    consoleView: document.getElementById("consoleView"),
+  function applyTheme(pref, persist) {
+    const clean = pref === "light" || pref === "dark" ? pref : "system";
+    state.themePref = clean;
+    if (persist) {
+      storageSet(window.localStorage, THEME_KEY, clean);
+    }
+    const resolved = resolveTheme(clean);
+    document.documentElement.dataset.theme = resolved;
+    if (el.metaThemeColor) {
+      const bgVal = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+      if (bgVal) el.metaThemeColor.setAttribute("content", bgVal);
+    }
+    syncThemeSeg(el.authThemeSeg, clean);
+    syncThemeSeg(el.profileThemeSeg, clean);
+  }
 
-    myAvatar: document.getElementById("myAvatar"),
-    myName: document.getElementById("myName"),
-    myMeta: document.getElementById("myMeta"),
-    myStatusLine: document.getElementById("myStatusLine"),
-    mySinceLine: document.getElementById("mySinceLine"),
-    onlineList: document.getElementById("onlineList"),
-
-    toggleGroupFormBtn: document.getElementById("toggleGroupFormBtn"),
-    createGroupForm: document.getElementById("createGroupForm"),
-    groupNameInput: document.getElementById("groupNameInput"),
-    groupMemberChips: document.getElementById("groupMemberChips"),
-    groupCreateStatus: document.getElementById("groupCreateStatus"),
-    cancelGroupBtn: document.getElementById("cancelGroupBtn"),
-    roomsList: document.getElementById("roomsList"),
-    dmUsersList: document.getElementById("dmUsersList"),
-
-    modPanel: document.getElementById("modPanel"),
-    modUserSelect: document.getElementById("modUserSelect"),
-    modDurSelect: document.getElementById("modDurSelect"),
-    modSuspendBtn: document.getElementById("modSuspendBtn"),
-    modUnsuspendBtn: document.getElementById("modUnsuspendBtn"),
-    modStatus: document.getElementById("modStatus"),
-    chatLogoutBtn: document.getElementById("chatLogoutBtn"),
-
-    roomTitle: document.getElementById("roomTitle"),
-    roomSubtitle: document.getElementById("roomSubtitle"),
-    groupActionsBar: document.getElementById("groupActionsBar"),
-    groupAddSelect: document.getElementById("groupAddSelect"),
-    groupAddBtn: document.getElementById("groupAddBtn"),
-    groupLeaveBtn: document.getElementById("groupLeaveBtn"),
-    groupActionStatus: document.getElementById("groupActionStatus"),
-
-    connBadge: document.getElementById("connBadge"),
-    msgList: document.getElementById("msgList"),
-    mutedBanner: document.getElementById("mutedBanner"),
-    chatForm: document.getElementById("chatForm"),
-    chatInput: document.getElementById("chatInput"),
-    sendBtn: document.getElementById("sendBtn"),
-
-    consolePorts: document.getElementById("consolePorts"),
-    consoleUrlText: document.getElementById("consoleUrlText"),
-    copyUrlBtn: document.getElementById("copyUrlBtn"),
-    publicUrlBtn: document.getElementById("publicUrlBtn"),
-    urlStatus: document.getElementById("urlStatus"),
-
-    protoSeg: document.getElementById("protoSeg"),
-    tabTcpMode: document.getElementById("tabTcpMode"),
-    tabUdpMode: document.getElementById("tabUdpMode"),
-    lossSlider: document.getElementById("lossSlider"),
-    lossValue: document.getElementById("lossValue"),
-    laneTrack: document.getElementById("laneTrack"),
-    burstResult: document.getElementById("burstResult"),
-    burstBtn: document.getElementById("burstBtn"),
-
-    wirePayload: document.getElementById("wirePayload"),
-    liveLogBox: document.getElementById("liveLogBox"),
-
-    pwForm: document.getElementById("pwForm"),
-    pwCurrent: document.getElementById("pwCurrent"),
-    pwNew: document.getElementById("pwNew"),
-    pwConfirm: document.getElementById("pwConfirm"),
-    pwStatus: document.getElementById("pwStatus"),
-
-    peopleList: document.getElementById("peopleList"),
-    consoleActionsWrap: document.getElementById("consoleActionsWrap"),
-    selectedPersonTitle: document.getElementById("selectedPersonTitle"),
-    adminDurSelect: document.getElementById("adminDurSelect"),
-    actSuspendBtn: document.getElementById("actSuspendBtn"),
-    actMuteBtn: document.getElementById("actMuteBtn"),
-    actRoleBtn: document.getElementById("actRoleBtn"),
-    actBanBtn: document.getElementById("actBanBtn"),
-    banConfirmBox: document.getElementById("banConfirmBox"),
-    banConfirmText: document.getElementById("banConfirmText"),
-    confirmBanYes: document.getElementById("confirmBanYes"),
-    confirmBanNo: document.getElementById("confirmBanNo"),
-    adminActionStatus: document.getElementById("adminActionStatus")
-  };
+  function initThemeControls() {
+    const saved = storageGet(window.localStorage, THEME_KEY) || "system";
+    applyTheme(saved, false);
+    for (const seg of [el.authThemeSeg, el.profileThemeSeg]) {
+      if (!seg) continue;
+      for (const btn of seg.querySelectorAll("button[data-theme-choice]")) {
+        btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice, true));
+      }
+    }
+    if (state.darkQuery) {
+      const listener = () => {
+        if (state.themePref === "system") {
+          applyTheme("system", false);
+        }
+      };
+      if (state.darkQuery.addEventListener) {
+        state.darkQuery.addEventListener("change", listener);
+      } else if (state.darkQuery.addListener) {
+        state.darkQuery.addListener(listener);
+      }
+    }
+  }
 
   function fmtDur(sec) {
     const t = Math.max(0, Math.floor(sec));
@@ -212,6 +346,20 @@
     const s = t % 60;
     const pad = (n) => String(n).padStart(2, "0");
     return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}m ${pad(s)}s`;
+  }
+
+  function fmtMsgTime(epochSec) {
+    if (!epochSec) return "";
+    const d = new Date(epochSec * 1000);
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (sameDay) {
+      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+    return d.toLocaleDateString([], { month: "short", day: "numeric" });
   }
 
   function roleLabel(role) {
@@ -311,203 +459,348 @@
     }
   }
 
-  function appendLogLine(line) {
-    if (!line) return;
-    const stick = isNearBottom(el.liveLogBox);
-    const div = document.createElement("div");
-    div.className = "log-line";
-    div.textContent = line;
-    el.liveLogBox.appendChild(div);
-    state.logLines += 1;
-    while (el.liveLogBox.children.length > 250) {
-      el.liveLogBox.removeChild(el.liveLogBox.firstChild);
+  function roomPreviewText(room) {
+    const lm = room.last_message;
+    if (!lm) return "No messages yet";
+    if (lm.is_system) return lm.text || "";
+    const sender = lm.sender || "";
+    if (sender.toLowerCase() === state.user.toLowerCase()) {
+      return `You: ${lm.text || ""}`;
     }
-    if (stick) {
-      el.liveLogBox.scrollTop = el.liveLogBox.scrollHeight;
+    if (room.kind === "dm") {
+      return lm.text || "";
     }
+    return sender ? `${sender}: ${lm.text || ""}` : (lm.text || "");
   }
 
-  function buildPersonRow(key, avatarText, titleText, subText, selectable, isSelected, unreadCount) {
-    const row = document.createElement("div");
-    row.className = "person-row" + (selectable ? " selectable" : "") + (isSelected ? " selected" : "");
-    row.dataset.user = key;
+  function buildChatRow(room) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chat-row";
+    btn.dataset.room = room.id;
 
+    const avWrap = document.createElement("div");
+    avWrap.className = "av-wrap";
     const av = document.createElement("span");
     av.className = "av";
-    av.textContent = avatarText.slice(0, 1).toUpperCase();
+    const dot = document.createElement("span");
+    dot.className = "online-dot hidden";
+    avWrap.appendChild(av);
+    avWrap.appendChild(dot);
 
-    const meta = document.createElement("div");
-    meta.className = "person-meta";
+    const body = document.createElement("div");
+    body.className = "chat-row-body";
 
-    const nameDiv = document.createElement("div");
-    nameDiv.className = "person-name";
-    nameDiv.textContent = titleText;
+    const top = document.createElement("div");
+    top.className = "chat-row-top";
+    const nameEl = document.createElement("span");
+    nameEl.className = "chat-row-name";
+    const timeEl = document.createElement("span");
+    timeEl.className = "chat-row-time";
+    top.appendChild(nameEl);
+    top.appendChild(timeEl);
 
-    const subDiv = document.createElement("div");
-    subDiv.className = "muted";
-    subDiv.textContent = subText;
-
-    meta.appendChild(nameDiv);
-    meta.appendChild(subDiv);
-    row.appendChild(av);
-    row.appendChild(meta);
-
+    const bottom = document.createElement("div");
+    bottom.className = "chat-row-bottom";
+    const previewEl = document.createElement("span");
+    previewEl.className = "chat-row-preview";
     const badge = document.createElement("span");
-    badge.className = "unread-badge" + (unreadCount > 0 ? "" : " hidden");
-    badge.textContent = String(unreadCount || 0);
-    row.appendChild(badge);
-    return row;
+    badge.className = "unread-badge hidden";
+    bottom.appendChild(previewEl);
+    bottom.appendChild(badge);
+
+    body.appendChild(top);
+    body.appendChild(bottom);
+
+    btn.appendChild(avWrap);
+    btn.appendChild(body);
+
+    btn.addEventListener("click", () => {
+      openConversation(room.id, true);
+    });
+    return btn;
   }
 
-  function updateRow(row, titleText, subText, isSelected, unreadCount) {
-    row.classList.toggle("selected", Boolean(isSelected));
-    row.querySelector(".person-name").textContent = titleText;
-    row.querySelector(".muted").textContent = subText;
+  function updateChatRow(row, room) {
+    const title = room.name || room.id;
+    const isSel = room.id === state.activeRoom && (isDesktop() || state.inConversation);
+    row.classList.toggle("selected", isSel);
+    row.querySelector(".av").textContent = title.slice(0, 1).toUpperCase();
+    row.querySelector(".online-dot").classList.toggle("hidden", !(room.kind === "dm" && room.online));
+    row.querySelector(".chat-row-name").textContent = title;
+    const timeStr = room.last_message && room.last_message.at ? fmtMsgTime(room.last_message.at) : "";
+    row.querySelector(".chat-row-time").textContent = timeStr;
+    row.querySelector(".chat-row-preview").textContent = roomPreviewText(room);
+    const unread = Number(room.unread || 0);
     const badge = row.querySelector(".unread-badge");
-    if (badge) {
-      badge.textContent = String(unreadCount || 0);
-      badge.classList.toggle("hidden", !(unreadCount > 0));
-    }
+    badge.textContent = String(unread);
+    badge.classList.toggle("hidden", unread <= 0);
   }
 
-  function renderRoomsAndDms() {
-    const existingRooms = new Map();
-    for (const child of Array.from(el.roomsList.children)) {
+  function renderChatList() {
+    const query = (el.chatSearchInput.value || "").trim().toLowerCase();
+    const list = state.rooms.length
+      ? state.rooms
+      : [{ id: "lab", kind: "lab", name: "Lab room", online: true, last_message: null, unread: 0, sort_at: 0 }];
+
+    const filtered = query
+      ? list.filter((r) => {
+          const nm = (r.name || "").toLowerCase();
+          const pv = roomPreviewText(r).toLowerCase();
+          return nm.includes(query) || pv.includes(query);
+        })
+      : list;
+
+    const existing = new Map();
+    for (const child of Array.from(el.chatList.children)) {
       if (child.dataset && child.dataset.room) {
-        existingRooms.set(child.dataset.room, child);
-      }
-    }
-
-    const desiredRooms = [
-      { id: "lab", avatar: "L", title: "Lab room", sub: "Public channel" }
-    ];
-    for (const g of state.groups) {
-      desiredRooms.push({
-        id: g.id,
-        avatar: g.name,
-        title: g.name,
-        sub: `${g.member_count} members`
-      });
-    }
-
-    const validRoomIds = new Set();
-    for (const r of desiredRooms) {
-      validRoomIds.add(r.id);
-      const isSel = state.activeRoom === r.id;
-      const unread = state.unread[r.id] || 0;
-      let row = existingRooms.get(r.id);
-      if (!row) {
-        row = buildPersonRow(r.id, r.avatar, r.title, r.sub, true, isSel, unread);
-        row.dataset.room = r.id;
-        row.addEventListener("click", () => switchRoom(r.id));
-        el.roomsList.appendChild(row);
+        existing.set(child.dataset.room, child);
       } else {
-        updateRow(row, r.title, r.sub, isSel, unread);
+        child.remove();
       }
     }
-    for (const [rid, node] of existingRooms.entries()) {
-      if (!validRoomIds.has(rid)) {
+
+    const wantedIds = new Set(filtered.map((r) => r.id));
+    for (const [rid, node] of existing.entries()) {
+      if (!wantedIds.has(rid)) {
         node.remove();
+        existing.delete(rid);
       }
     }
 
-    const existingDms = new Map();
-    for (const child of Array.from(el.dmUsersList.children)) {
-      if (child.dataset && child.dataset.room) {
-        existingDms.set(child.dataset.room, child);
-      }
+    if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No matching chats";
+      el.chatList.appendChild(empty);
+      return;
     }
 
-    const validDmIds = new Set();
-    for (const u of state.allUsers) {
-      const rid = dmRoomFor(u.username);
-      validDmIds.add(rid);
-      const isSel = state.activeRoom === rid;
-      const unread = state.unread[rid] || 0;
-      const subText = `${roleLabel(u.role)} · ${u.online ? "online" : "offline"}`;
-      let row = existingDms.get(rid);
+    filtered.forEach((room, idx) => {
+      let row = existing.get(room.id);
       if (!row) {
-        row = buildPersonRow(rid, u.username, u.username, subText, true, isSel, unread);
-        row.dataset.room = rid;
-        row.addEventListener("click", () => switchRoom(rid));
-        el.dmUsersList.appendChild(row);
-      } else {
-        updateRow(row, u.username, subText, isSel, unread);
+        row = buildChatRow(room);
       }
-    }
-    for (const [rid, node] of existingDms.entries()) {
-      if (!validDmIds.has(rid)) {
-        node.remove();
+      updateChatRow(row, room);
+      const currentAt = el.chatList.children[idx];
+      if (currentAt !== row) {
+        el.chatList.insertBefore(row, currentAt || null);
       }
-    }
-
-    renderRoomHeader();
-    renderGroupMemberChips();
+    });
   }
 
-  function renderRoomHeader() {
+  function updateConvHeader() {
     const rid = state.activeRoom;
-    el.groupActionsBar.classList.add("hidden");
-    setStatus(el.groupActionStatus, "", "muted");
-
     if (rid === "lab") {
-      el.roomTitle.textContent = "Lab room";
-      el.roomSubtitle.textContent = "Public network room";
+      el.convAvatar.textContent = "L";
+      el.convOnlineDot.classList.add("hidden");
+      el.convTitle.textContent = "Lab room";
+      el.convSubtitle.textContent = `${state.onlineUsers.length} online · Public channel`;
       el.chatInput.placeholder = "Message Lab room";
       return;
     }
-
     if (rid.startsWith("dm:")) {
       const parts = rid.split(":");
-      const peerKey = parts[1] === state.user.toLowerCase() ? parts[2] : parts[1];
-      const found = state.allUsers.find((u) => u.username.toLowerCase() === peerKey);
-      const peerName = found ? found.username : peerKey;
-      const peerStatus = found && found.online ? "online" : "offline";
-      el.roomTitle.textContent = peerName;
-      el.roomSubtitle.textContent = `Private direct message · ${peerStatus}`;
-      el.chatInput.placeholder = `Message ${peerName} privately`;
+      const selfLower = state.user.trim().toLowerCase();
+      const peerKey = parts[1] === selfLower ? parts[2] : parts[1];
+      const uFound = state.allUsers.find((u) => u.username.toLowerCase() === peerKey);
+      const peerName = uFound ? uFound.username : peerKey;
+      const isOn = Boolean(uFound && uFound.online);
+      el.convAvatar.textContent = peerName.slice(0, 1).toUpperCase();
+      el.convOnlineDot.classList.toggle("hidden", !isOn);
+      el.convTitle.textContent = peerName;
+      el.convSubtitle.textContent = isOn ? "Online · Direct message" : "Offline · Direct message";
+      el.chatInput.placeholder = `Message ${peerName}`;
       return;
     }
-
     if (rid.startsWith("grp:")) {
       const grp = state.groups.find((g) => g.id === rid);
       if (!grp) {
-        switchRoom("lab");
+        el.convAvatar.textContent = "G";
+        el.convOnlineDot.classList.add("hidden");
+        el.convTitle.textContent = "Group";
+        el.convSubtitle.textContent = "Group chat";
+        el.chatInput.placeholder = "Message group";
         return;
       }
-      el.roomTitle.textContent = grp.name;
-      el.roomSubtitle.textContent = `Group · ${grp.members.join(", ")}`;
+      el.convAvatar.textContent = grp.name.slice(0, 1).toUpperCase();
+      el.convOnlineDot.classList.add("hidden");
+      el.convTitle.textContent = grp.name;
+      el.convSubtitle.textContent = `${grp.member_count} members · Tap for info`;
       el.chatInput.placeholder = `Message ${grp.name}`;
-      el.groupActionsBar.classList.remove("hidden");
+    }
+  }
 
-      const nonMembers = state.allUsers.filter(
-        (u) => !grp.members.some((m) => m.toLowerCase() === u.username.toLowerCase())
-      );
-      el.groupAddSelect.textContent = "";
-      if (!nonMembers.length) {
-        const opt = document.createElement("option");
-        opt.value = "";
-        opt.textContent = "All users are in this group";
-        el.groupAddSelect.appendChild(opt);
-        el.groupAddBtn.disabled = true;
-      } else {
-        el.groupAddBtn.disabled = false;
-        for (const nm of nonMembers) {
-          const opt = document.createElement("option");
-          opt.value = nm.username;
-          opt.textContent = nm.online ? `${nm.username} (online)` : nm.username;
-          el.groupAddSelect.appendChild(opt);
-        }
+  function updatePresenceState() {
+    let mutedMe = false;
+    for (const u of state.onlineUsers) {
+      if (u.user.toLowerCase() === state.user.toLowerCase() && u.muted) {
+        mutedMe = true;
       }
+    }
+    el.mutedBanner.textContent = mutedMe ? "You are muted by moderation and cannot send messages." : "";
+    el.mutedBanner.classList.toggle("hidden", !mutedMe);
+    el.chatInput.disabled = mutedMe;
+    el.sendBtn.disabled = mutedMe;
+
+    el.myAvatar.textContent = (state.user || "A").slice(0, 1).toUpperCase();
+    el.profileAvatar.textContent = (state.user || "A").slice(0, 1).toUpperCase();
+    el.profileName.textContent = state.user || "";
+    el.profileMeta.textContent = roleLabel(state.role);
+    const activeDur = Date.now() / 1000 - (state.sessionStartedAt || Date.now() / 1000);
+    el.profileStatusLine.textContent = mutedMe ? "Muted" : "Online";
+    el.profileStatusLine.className = mutedMe ? "err-text" : "ok-text";
+    el.profileSinceLine.textContent = `Active ${fmtDur(activeDur)}`;
+    updateConvHeader();
+  }
+
+  async function markRoomRead(roomId, lastId) {
+    if (!state.sid || !roomId) return;
+    const r = state.rooms.find((x) => x.id === roomId);
+    if (r) {
+      r.unread = 0;
+      renderChatList();
+    }
+    try {
+      await api("/api/room/read", { sid: state.sid, room: roomId, last_id: lastId });
+    } catch (_e) {}
+  }
+
+  async function switchRoom(roomId) {
+    state.activeRoom = roomId;
+    saveStoredNav();
+    updateConvHeader();
+    renderChatList();
+    clearMessagesPane();
+    if (!state.sid) return false;
+    const res = await api(`/api/room/messages?sid=${encodeURIComponent(state.sid)}&room=${encodeURIComponent(roomId)}`);
+    if (!res.ok) {
+      appendSystemPill(res.message || "Could not load room history.", true, false);
+      return false;
+    }
+    const resolvedRoom = res.room || roomId;
+    state.activeRoom = resolvedRoom;
+    clearMessagesPane();
+    let maxMsgId = 0;
+    for (const ev of res.messages || []) {
+      if (ev.id && Number(ev.id) > maxMsgId) {
+        maxMsgId = Number(ev.id);
+      }
+      if (ev.type === "chat") {
+        const mine = ev.sender.toLowerCase() === state.user.toLowerCase();
+        appendChatBubble(ev.sender, ev.role, ev.body, mine, false);
+      } else if (ev.type === "system") {
+        appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", false);
+      }
+    }
+    el.msgList.scrollTop = el.msgList.scrollHeight;
+    await markRoomRead(resolvedRoom, maxMsgId);
+    await refreshRooms();
+    return true;
+  }
+
+  function updateTabBarVisibility() {
+    const isAdmin = state.role === "admin";
+    const hideTab = !isAdmin || (state.activeView === "chat" && state.inConversation);
+    el.appShell.classList.toggle("admin-mobile", isAdmin);
+    el.appShell.classList.toggle("hide-tabbar", hideTab);
+    el.mobileTabBar.classList.toggle("hidden", !isAdmin);
+  }
+
+  async function openConversation(roomId, pushHistory) {
+    state.inConversation = true;
+    el.chatView.classList.add("in-conversation");
+    updateTabBarVisibility();
+    saveStoredNav();
+    if (pushHistory && !isDesktop() && window.history && window.history.pushState) {
+      const st = window.history.state;
+      if (st && st.netchat === "sheet") {
+        window.history.replaceState({ netchat: "conv", room: roomId }, "");
+      } else if (!st || st.netchat !== "conv") {
+        window.history.pushState({ netchat: "conv", room: roomId }, "");
+      }
+    }
+    const ok = await switchRoom(roomId);
+    if (!ok && roomId !== "lab") {
+      await switchRoom("lab");
+    }
+    if (isDesktop()) {
+      el.chatInput.focus();
+    }
+  }
+
+  function closeConversation(fromPopstate) {
+    state.inConversation = false;
+    el.chatView.classList.remove("in-conversation");
+    updateTabBarVisibility();
+    saveStoredNav();
+    renderChatList();
+    if (!fromPopstate && window.history && window.history.state && window.history.state.netchat === "conv") {
+      window.history.back();
+    }
+  }
+
+  function renderDmPicker() {
+    const q = (el.dmSearchInput.value || "").trim().toLowerCase();
+    el.dmPickList.textContent = "";
+    const filtered = q
+      ? state.allUsers.filter((u) => u.username.toLowerCase().includes(q))
+      : state.allUsers;
+    if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = state.allUsers.length ? "No matching people" : "No other users registered yet";
+      el.dmPickList.appendChild(empty);
+      return;
+    }
+    for (const u of filtered) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "person-row";
+      const avWrap = document.createElement("div");
+      avWrap.className = "av-wrap";
+      const av = document.createElement("span");
+      av.className = "av";
+      av.textContent = u.username.slice(0, 1).toUpperCase();
+      const dot = document.createElement("span");
+      dot.className = "online-dot" + (u.online ? "" : " hidden");
+      avWrap.appendChild(av);
+      avWrap.appendChild(dot);
+
+      const meta = document.createElement("div");
+      meta.className = "person-meta";
+      const nm = document.createElement("div");
+      nm.className = "person-name";
+      nm.textContent = u.username;
+      const sub = document.createElement("div");
+      sub.className = u.online ? "ok-text" : "muted";
+      sub.textContent = u.online ? `Online · ${roleLabel(u.role)}` : `Offline · ${roleLabel(u.role)}`;
+      meta.appendChild(nm);
+      meta.appendChild(sub);
+
+      btn.appendChild(avWrap);
+      btn.appendChild(meta);
+      btn.addEventListener("click", async () => {
+        const rid = dmRoomFor(u.username);
+        closeSheet(false, true);
+        await openConversation(rid, true);
+      });
+      el.dmPickList.appendChild(btn);
     }
   }
 
   function renderGroupMemberChips() {
-    if (el.createGroupForm.classList.contains("hidden")) return;
     const prevChecked = new Set(
       Array.from(el.groupMemberChips.querySelectorAll("input:checked")).map((i) => i.value)
     );
     el.groupMemberChips.textContent = "";
+    if (!state.allUsers.length) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "No other accounts yet.";
+      el.groupMemberChips.appendChild(empty);
+      return;
+    }
     for (const u of state.allUsers) {
       const lbl = document.createElement("label");
       lbl.className = "member-chip";
@@ -523,32 +816,128 @@
     }
   }
 
-  async function switchRoom(roomId) {
-    state.activeRoom = roomId;
-    state.unread[roomId] = 0;
-    if (state.sid) {
-      saveStoredNav(state.activeRoom, state.activeView);
+  function setNewMode(mode) {
+    state.newMode = mode;
+    const isGroup = mode === "group";
+    el.newModeSeg.classList.toggle("is-second", isGroup);
+    el.tabNewDm.setAttribute("aria-selected", String(!isGroup));
+    el.tabNewGroup.setAttribute("aria-selected", String(isGroup));
+    el.newDmSection.classList.toggle("hidden", isGroup);
+    el.createGroupForm.classList.toggle("hidden", !isGroup);
+    setStatus(el.groupCreateStatus, "", "muted");
+    if (isGroup) {
+      renderGroupMemberChips();
+    } else {
+      renderDmPicker();
     }
-    renderRoomsAndDms();
-    clearMessagesPane();
-    if (!state.sid) return false;
-    const res = await api(`/api/room/messages?sid=${encodeURIComponent(state.sid)}&room=${encodeURIComponent(roomId)}`);
-    if (!res.ok) {
-      appendSystemPill(res.message || "Could not load room history.", true, false);
-      return false;
+  }
+
+  function renderGroupInfoSheet() {
+    const grp = state.groups.find((g) => g.id === state.activeRoom);
+    if (!grp) return;
+    el.groupInfoName.textContent = grp.name;
+    el.groupInfoMeta.textContent = `${grp.member_count} members`;
+    setStatus(el.groupActionStatus, "", "muted");
+
+    const onlineSet = new Set(state.onlineUsers.map((u) => u.user.toLowerCase()));
+    el.groupMembersList.textContent = "";
+    for (const member of grp.members) {
+      const row = document.createElement("div");
+      row.className = "person-row";
+      const avWrap = document.createElement("div");
+      avWrap.className = "av-wrap";
+      const av = document.createElement("span");
+      av.className = "av";
+      av.textContent = member.slice(0, 1).toUpperCase();
+      const dot = document.createElement("span");
+      dot.className = "online-dot" + (onlineSet.has(member.toLowerCase()) ? "" : " hidden");
+      avWrap.appendChild(av);
+      avWrap.appendChild(dot);
+
+      const meta = document.createElement("div");
+      meta.className = "person-meta";
+      const nm = document.createElement("div");
+      nm.className = "person-name";
+      nm.textContent = member.toLowerCase() === state.user.toLowerCase() ? `${member} (you)` : member;
+      const sub = document.createElement("div");
+      sub.className = onlineSet.has(member.toLowerCase()) ? "ok-text" : "muted";
+      sub.textContent = onlineSet.has(member.toLowerCase()) ? "Online" : "Offline";
+      meta.appendChild(nm);
+      meta.appendChild(sub);
+
+      row.appendChild(avWrap);
+      row.appendChild(meta);
+      el.groupMembersList.appendChild(row);
     }
-    if (state.activeRoom !== roomId) return true;
-    clearMessagesPane();
-    for (const ev of res.messages || []) {
-      if (ev.type === "chat") {
-        const mine = ev.sender.toLowerCase() === state.user.toLowerCase();
-        appendChatBubble(ev.sender, ev.role, ev.body, mine, false);
-      } else if (ev.type === "system") {
-        appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", false);
+
+    const nonMembers = state.allUsers.filter(
+      (u) => !grp.members.some((m) => m.toLowerCase() === u.username.toLowerCase())
+    );
+    el.groupAddSelect.textContent = "";
+    if (!nonMembers.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "All accounts are already members";
+      el.groupAddSelect.appendChild(opt);
+      el.groupAddBtn.disabled = true;
+    } else {
+      el.groupAddBtn.disabled = false;
+      for (const nm of nonMembers) {
+        const opt = document.createElement("option");
+        opt.value = nm.username;
+        opt.textContent = nm.online ? `${nm.username} (online)` : nm.username;
+        el.groupAddSelect.appendChild(opt);
       }
     }
-    el.msgList.scrollTop = el.msgList.scrollHeight;
-    return true;
+  }
+
+  function dockPersonActionsCard() {
+    if (isDesktop()) {
+      if (el.personActionsCard.parentElement !== el.personActionsSlotDesktop) {
+        el.personActionsSlotDesktop.appendChild(el.personActionsCard);
+      }
+      el.personCloseBtn.classList.add("hidden");
+    } else {
+      if (el.personActionsCard.parentElement !== el.personActionsSlotSheet) {
+        el.personActionsSlotSheet.appendChild(el.personActionsCard);
+      }
+      el.personCloseBtn.classList.remove("hidden");
+    }
+  }
+
+  function openSheet(name, pushHistory) {
+    state.activeSheet = name;
+    el.profileSheet.classList.toggle("hidden", name !== "profile");
+    el.newSheet.classList.toggle("hidden", name !== "new");
+    el.groupInfoSheet.classList.toggle("hidden", name !== "group");
+    el.personSheet.classList.toggle("hidden", name !== "person");
+    if (name === "person") {
+      dockPersonActionsCard();
+      el.personActionsCard.classList.remove("hidden");
+    }
+    el.sheetBackdrop.classList.remove("hidden");
+    if (pushHistory && window.history && window.history.pushState) {
+      if (!window.history.state || window.history.state.netchat !== "sheet") {
+        window.history.pushState({ netchat: "sheet", sheet: name }, "");
+      }
+    }
+  }
+
+  function closeSheet(fromPopstate, keepHistoryEntry) {
+    const was = state.activeSheet;
+    if (!was) return;
+    state.activeSheet = "";
+    el.sheetBackdrop.classList.add("hidden");
+    el.profileSheet.classList.add("hidden");
+    el.newSheet.classList.add("hidden");
+    el.groupInfoSheet.classList.add("hidden");
+    el.personSheet.classList.add("hidden");
+    if (was === "person") {
+      dockPersonActionsCard();
+    }
+    if (!fromPopstate && !keepHistoryEntry && window.history && window.history.state && window.history.state.netchat === "sheet") {
+      window.history.back();
+    }
   }
 
   async function refreshRooms() {
@@ -558,163 +947,174 @@
     state.allUsers = res.users || [];
     state.dms = res.dms || [];
     state.groups = res.groups || [];
-    renderRoomsAndDms();
-  }
-
-  function renderOnlineList() {
-    const existing = new Map();
-    for (const child of Array.from(el.onlineList.children)) {
-      if (child.dataset && child.dataset.user) {
-        existing.set(child.dataset.user, child);
-      }
+    state.rooms = res.rooms || [];
+    renderChatList();
+    updateConvHeader();
+    if (state.activeSheet === "new") {
+      if (state.newMode === "group") renderGroupMemberChips();
+      else renderDmPicker();
     }
-
-    const activeNames = new Set();
-    let mutedMe = false;
-
-    for (const u of state.onlineUsers) {
-      const uname = u.user;
-      activeNames.add(uname);
-      if (uname.toLowerCase() === state.user.toLowerCase() && u.muted) {
-        mutedMe = true;
-      }
-
-      const isSelf = uname.toLowerCase() === state.user.toLowerCase();
-      const subParts = [roleLabel(u.role)];
-      if (u.muted) subParts.push("Muted");
-      const subText = subParts.join(" · ");
-
-      let row = existing.get(uname);
-      if (!row) {
-        row = buildPersonRow(uname, uname, uname, subText, !isSelf, false, 0);
-        if (!isSelf) {
-          row.addEventListener("click", () => switchRoom(dmRoomFor(uname)));
-        }
-        el.onlineList.appendChild(row);
+    if (state.activeSheet === "group") {
+      if (!state.groups.some((g) => g.id === state.activeRoom)) {
+        closeSheet(false);
+        await switchRoom("lab");
       } else {
-        updateRow(row, uname, subText, false, 0);
+        renderGroupInfoSheet();
       }
-    }
-
-    for (const [uname, node] of existing.entries()) {
-      if (!activeNames.has(uname)) {
-        node.remove();
-      }
-    }
-
-    el.myAvatar.textContent = (state.user || "U").slice(0, 1).toUpperCase();
-    el.myName.textContent = state.user;
-    const uptime = fmtDur(Date.now() / 1000 - state.sessionStartedAt);
-    el.myMeta.textContent = `${roleLabel(state.role)} · online ${uptime}`;
-    el.myStatusLine.textContent = mutedMe ? "Status: Muted (read-only)" : "Status: Active";
-    el.myStatusLine.className = mutedMe ? "err-text" : "ok-text";
-    el.mySinceLine.textContent = state.createdAt
-      ? `Member since: ${new Date(state.createdAt * 1000).toLocaleDateString()}`
-      : "Member since: -";
-
-    el.chatInput.disabled = mutedMe;
-    el.sendBtn.disabled = mutedMe;
-    if (mutedMe) {
-      el.mutedBanner.textContent = "You are muted by an admin and cannot send messages right now.";
-      el.mutedBanner.classList.remove("hidden");
-    } else {
-      el.mutedBanner.classList.add("hidden");
     }
   }
 
   function renderModSelect() {
-    const prev = el.modUserSelect.value;
-    const targets = state.accounts.filter(
-      (a) => a.role === "user" && a.username.toLowerCase() !== state.user.toLowerCase()
-    );
+    const currentVal = el.modUserSelect.value;
     el.modUserSelect.textContent = "";
-    if (!targets.length) {
+    const nowServer = Date.now() / 1000 + state.serverOffset;
+    const usersOnly = state.accounts.filter((a) => a.role === "user");
+    if (!usersOnly.length) {
       const opt = document.createElement("option");
       opt.value = "";
       opt.textContent = "No regular users available";
       el.modUserSelect.appendChild(opt);
       return;
     }
-    for (const a of targets) {
+    for (const acct of usersOnly) {
       const opt = document.createElement("option");
-      opt.value = a.username;
-      opt.textContent = a.online ? `${a.username} (online)` : a.username;
+      opt.value = acct.username;
+      const flags = [];
+      flags.push(acct.online ? "online" : "offline");
+      if (acct.suspended_until > nowServer) flags.push("suspended");
+      if (acct.banned) flags.push("banned");
+      opt.textContent = `${acct.username} (${flags.join(", ")})`;
       el.modUserSelect.appendChild(opt);
     }
-    if (prev && targets.some((t) => t.username === prev)) {
-      el.modUserSelect.value = prev;
+    if (currentVal && usersOnly.some((u) => u.username === currentVal)) {
+      el.modUserSelect.value = currentVal;
     }
   }
 
-  function accountSummary(acct, nowServer) {
-    const parts = [roleLabel(acct.role)];
-    parts.push(acct.online ? "online" : "offline");
-    if (acct.banned) parts.push("Banned");
-    if (acct.suspended_until > nowServer) parts.push(`Suspended ${fmtDur(acct.suspended_until - nowServer)}`);
-    if (acct.muted_until > nowServer) parts.push(`Muted ${fmtDur(acct.muted_until - nowServer)}`);
-    return parts.join(", ");
+  function makeBadge(text, cls) {
+    const sp = document.createElement("span");
+    sp.className = "badge" + (cls ? " " + cls : "");
+    sp.textContent = text;
+    return sp;
+  }
+
+  function buildConsolePersonRow(acct, nowServer) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "person-row";
+    btn.dataset.user = acct.username;
+
+    const avWrap = document.createElement("div");
+    avWrap.className = "av-wrap";
+    const av = document.createElement("span");
+    av.className = "av";
+    av.textContent = acct.username.slice(0, 1).toUpperCase();
+    const dot = document.createElement("span");
+    dot.className = "online-dot" + (acct.online ? "" : " hidden");
+    avWrap.appendChild(av);
+    avWrap.appendChild(dot);
+
+    const meta = document.createElement("div");
+    meta.className = "person-meta";
+    const nameEl = document.createElement("div");
+    nameEl.className = "person-name";
+    nameEl.textContent = acct.username;
+    const badgesEl = document.createElement("div");
+    badgesEl.className = "badge-row";
+
+    meta.appendChild(nameEl);
+    meta.appendChild(badgesEl);
+    btn.appendChild(avWrap);
+    btn.appendChild(meta);
+
+    btn.addEventListener("click", () => {
+      state.selectedPerson = acct.username;
+      state.pendingBanTarget = "";
+      el.banConfirmBox.classList.add("hidden");
+      setStatus(el.adminActionStatus, "", "muted");
+      renderConsolePeople();
+      if (!isDesktop()) {
+        openSheet("person", true);
+      }
+    });
+    return btn;
+  }
+
+  function fillPersonBadges(container, acct, nowServer) {
+    container.textContent = "";
+    container.appendChild(makeBadge(roleLabel(acct.role), acct.role === "moderator" ? "role" : ""));
+    container.appendChild(makeBadge(acct.online ? "Online" : "Offline", acct.online ? "ok" : ""));
+    if (acct.banned) {
+      container.appendChild(makeBadge("Banned", "warn"));
+    }
+    if (acct.suspended_until > nowServer) {
+      container.appendChild(makeBadge(`Suspended ${fmtDur(acct.suspended_until - nowServer)}`, "warn"));
+    }
+    if (acct.muted_until > nowServer) {
+      container.appendChild(makeBadge(`Muted ${fmtDur(acct.muted_until - nowServer)}`, "warn"));
+    }
   }
 
   function renderConsolePeople() {
+    dockPersonActionsCard();
     const nowServer = Date.now() / 1000 + state.serverOffset;
-    const existing = new Map();
-    for (const child of Array.from(el.peopleList.children)) {
-      if (child.dataset && child.dataset.user) {
-        existing.set(child.dataset.user, child);
-      }
-    }
-
-    const seen = new Set();
     const candidates = state.accounts.filter(
       (a) => a.role !== "admin" && a.username.toLowerCase() !== state.user.toLowerCase()
     );
+    el.peopleCountBadge.textContent = `${candidates.length} ${candidates.length === 1 ? "account" : "accounts"}`;
+
+    const q = (el.peopleSearchInput.value || "").trim().toLowerCase();
+    const filtered = q
+      ? candidates.filter((a) => a.username.toLowerCase().includes(q) || roleLabel(a.role).toLowerCase().includes(q))
+      : candidates;
 
     if (state.selectedPerson && !candidates.some((a) => a.username === state.selectedPerson)) {
       state.selectedPerson = "";
     }
-    if (!state.selectedPerson && candidates.length) {
+    if (!state.selectedPerson && candidates.length && isDesktop()) {
       state.selectedPerson = candidates[0].username;
     }
 
-    for (const acct of candidates) {
-      const uname = acct.username;
-      seen.add(uname);
-      const subText = accountSummary(acct, nowServer);
-      const isSel = uname === state.selectedPerson;
-      let row = existing.get(uname);
-      if (!row) {
-        row = buildPersonRow(uname, uname, uname, subText, true, isSel, 0);
-        row.addEventListener("click", () => {
-          state.selectedPerson = uname;
-          state.pendingBanTarget = "";
-          el.banConfirmBox.classList.add("hidden");
-          renderConsolePeople();
-        });
+    el.peopleList.textContent = "";
+    if (!candidates.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No accounts yet";
+      el.peopleList.appendChild(empty);
+    } else if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No matching accounts";
+      el.peopleList.appendChild(empty);
+    } else {
+      for (const acct of filtered) {
+        const row = buildConsolePersonRow(acct, nowServer);
+        row.classList.toggle("selected", acct.username === state.selectedPerson);
+        fillPersonBadges(row.querySelector(".badge-row"), acct, nowServer);
         el.peopleList.appendChild(row);
-      } else {
-        updateRow(row, uname, subText, isSel, 0);
-      }
-    }
-
-    for (const [uname, node] of existing.entries()) {
-      if (!seen.has(uname)) {
-        node.remove();
       }
     }
 
     const selAcct = candidates.find((a) => a.username === state.selectedPerson);
     if (!selAcct) {
-      el.consoleActionsWrap.classList.add("hidden");
+      el.personActionsCard.classList.add("hidden");
+      el.personEmptyHint.classList.remove("hidden");
+      el.personEmptyHint.textContent = candidates.length ? "Select a person to manage." : "No accounts yet";
       return;
     }
 
-    el.consoleActionsWrap.classList.remove("hidden");
-    el.selectedPersonTitle.textContent = `Actions for ${selAcct.username}`;
+    el.personEmptyHint.classList.add("hidden");
+    el.personActionsCard.classList.remove("hidden");
+    el.selectedPersonTitle.textContent = selAcct.username;
+    fillPersonBadges(el.selectedPersonBadges, selAcct, nowServer);
 
+    const isBanned = Boolean(selAcct.banned);
     const isSusp = selAcct.suspended_until > nowServer;
     const isMuted = selAcct.muted_until > nowServer;
-    const isBanned = Boolean(selAcct.banned);
     const isMod = selAcct.role === "moderator";
+
+    el.adminDurWrap.classList.toggle("hidden", isBanned);
+    el.adminModButtons.classList.toggle("hidden", isBanned);
 
     el.actSuspendBtn.textContent = isSusp ? "Unsuspend" : "Suspend";
     el.actSuspendBtn.dataset.action = isSusp ? "unsuspend" : "suspend";
@@ -727,17 +1127,18 @@
 
     el.actBanBtn.textContent = isBanned ? "Unban" : "Ban";
     el.actBanBtn.dataset.action = isBanned ? "unban" : "ban";
+    el.actBanBtn.className = isBanned ? "btn-secondary" : "btn-danger";
   }
 
   function applyRoleUI() {
     const isAdmin = state.role === "admin";
     const isMod = state.role === "moderator";
 
-    el.adminNav.classList.toggle("hidden", !isAdmin);
-    el.chatLogoutBtn.classList.toggle("hidden", isAdmin);
+    el.topNav.classList.toggle("hidden", !isAdmin);
     el.modPanel.classList.toggle("hidden", !isMod);
     el.navBrand.textContent = (state.user || "A").slice(0, 1).toUpperCase();
     el.navIdentity.textContent = state.user;
+    updateTabBarVisibility();
 
     if (!isAdmin && state.activeView === "console") {
       setActiveView("chat");
@@ -748,21 +1149,42 @@
     if (isAdmin) {
       refreshUrls();
     }
-    renderOnlineList();
+    updatePresenceState();
   }
 
   function setActiveView(view) {
     if (view === "console" && state.role !== "admin") return;
     state.activeView = view;
-    if (state.sid) {
-      saveStoredNav(state.activeRoom, state.activeView);
-    }
+    saveStoredNav();
     const isConsole = view === "console";
     el.viewSeg.classList.toggle("is-second", isConsole);
     el.tabChatView.setAttribute("aria-selected", String(!isConsole));
     el.tabConsoleView.setAttribute("aria-selected", String(isConsole));
+    el.mobTabChats.classList.toggle("active", !isConsole);
+    el.mobTabConsole.classList.toggle("active", isConsole);
     el.chatView.classList.toggle("hidden", isConsole);
     el.consoleView.classList.toggle("hidden", !isConsole);
+    updateTabBarVisibility();
+  }
+
+  function setConsoleTab(tab) {
+    const tabs = ["overview", "people", "lab", "log"];
+    const valid = tabs.includes(tab) ? tab : "overview";
+    state.consoleTab = valid;
+    saveStoredNav();
+    el.consoleSeg.dataset.idx = String(tabs.indexOf(valid));
+    for (const btn of el.consoleSeg.querySelectorAll("button[data-console-tab]")) {
+      btn.setAttribute("aria-selected", String(btn.dataset.consoleTab === valid));
+    }
+    el.consolePanelOverview.classList.toggle("hidden", valid !== "overview");
+    el.consolePanelPeople.classList.toggle("hidden", valid !== "people");
+    el.consolePanelLab.classList.toggle("hidden", valid !== "lab");
+    el.consolePanelLog.classList.toggle("hidden", valid !== "log");
+    if (valid === "people") {
+      renderConsolePeople();
+    } else if (valid === "log") {
+      el.liveLogBox.scrollTop = el.liveLogBox.scrollHeight;
+    }
   }
 
   function setProtoMode(mode) {
@@ -772,8 +1194,15 @@
     el.tabTcpMode.setAttribute("aria-selected", String(!isUdp));
     el.tabUdpMode.setAttribute("aria-selected", String(isUdp));
     el.lossSlider.disabled = !isUdp;
-    el.lossValue.textContent = isUdp ? `${el.lossSlider.value}%` : "0%";
-    el.burstResult.textContent = isUdp ? "UDP can drop packets" : "TCP delivers every packet";
+    if (isUdp) {
+      el.lossSlider.value = String(state.udpLoss);
+      el.lossValue.textContent = `${state.udpLoss}%`;
+      el.burstResult.textContent = "UDP can drop packets";
+    } else {
+      el.lossSlider.value = "0";
+      el.lossValue.textContent = "0%";
+      el.burstResult.textContent = "TCP delivers every packet";
+    }
     resetLaneDots();
   }
 
@@ -799,6 +1228,53 @@
     });
   }
 
+  function renderLogEntries() {
+    const q = (el.logFilterInput.value || "").trim().toLowerCase();
+    el.clearLogFilterBtn.classList.toggle("hidden", !q);
+    el.liveLogBox.textContent = "";
+    const filtered = q
+      ? state.allLogs.filter((line) => line.toLowerCase().includes(q))
+      : state.allLogs;
+    if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = state.allLogs.length ? "No matching log entries." : "Waiting for server logs...";
+      el.liveLogBox.appendChild(empty);
+      return;
+    }
+    for (const line of filtered) {
+      const div = document.createElement("div");
+      div.className = "log-line";
+      div.textContent = line;
+      el.liveLogBox.appendChild(div);
+    }
+    el.liveLogBox.scrollTop = el.liveLogBox.scrollHeight;
+  }
+
+  function appendLogLine(line) {
+    if (!line) return;
+    state.allLogs.push(line);
+    if (state.allLogs.length > 250) {
+      state.allLogs.splice(0, state.allLogs.length - 250);
+    }
+    const q = (el.logFilterInput.value || "").trim().toLowerCase();
+    if (q && !line.toLowerCase().includes(q)) return;
+    if (el.liveLogBox.firstChild && el.liveLogBox.firstChild.className === "muted") {
+      el.liveLogBox.textContent = "";
+    }
+    const stick = isNearBottom(el.liveLogBox);
+    const div = document.createElement("div");
+    div.className = "log-line";
+    div.textContent = line;
+    el.liveLogBox.appendChild(div);
+    while (el.liveLogBox.children.length > 250) {
+      el.liveLogBox.removeChild(el.liveLogBox.firstChild);
+    }
+    if (stick) {
+      el.liveLogBox.scrollTop = el.liveLogBox.scrollHeight;
+    }
+  }
+
   async function refreshAccounts() {
     if (!state.sid || (state.role !== "admin" && state.role !== "moderator")) return;
     const res = await api(`/api/accounts?sid=${encodeURIComponent(state.sid)}`);
@@ -816,10 +1292,12 @@
     const res = await api(`/api/urls?sid=${encodeURIComponent(state.sid)}`);
     if (!res.ok) return;
     el.consolePorts.textContent = `Running: TCP ${res.tcp_port}, UDP ${res.udp_port}, web ${res.http_port}`;
-    const best = res.public_url || res.lan_url || res.local_url;
-    if (best) el.consoleUrlText.textContent = best;
+    const lan = res.lan_url || res.local_url;
+    if (lan) el.consoleUrlText.textContent = lan;
     if (res.public_url) {
       state.publicUrlActive = true;
+      el.consolePublicUrlText.textContent = res.public_url;
+      el.consolePublicUrlText.classList.remove("hidden");
       el.publicUrlBtn.textContent = "Public link active";
       el.publicUrlBtn.disabled = true;
     }
@@ -832,14 +1310,18 @@
     state.user = "";
     state.role = "user";
     state.activeRoom = "lab";
+    state.inConversation = false;
     state.onlineUsers = [];
     state.accounts = [];
     state.allUsers = [];
+    state.rooms = [];
     state.dms = [];
     state.groups = [];
-    state.unread = {};
+    state.allLogs = [];
     state.selectedPerson = "";
     state.pendingBanTarget = "";
+    closeSheet(true);
+    el.chatView.classList.remove("in-conversation");
     if (state.pollTimer) {
       clearInterval(state.pollTimer);
       state.pollTimer = null;
@@ -848,7 +1330,6 @@
       clearInterval(state.uiTimer);
       state.uiTimer = null;
     }
-    el.createGroupForm.classList.add("hidden");
     el.appShell.classList.add("hidden");
     el.authScreen.classList.remove("hidden");
     setActiveView("chat");
@@ -870,24 +1351,34 @@
           if (ev.server_time) {
             state.serverOffset = ev.server_time - Date.now() / 1000;
           }
-          renderOnlineList();
+          updatePresenceState();
           needRoomsRefresh = true;
         } else if (ev.type === "rooms_updated") {
           needRoomsRefresh = true;
         } else if (ev.type === "chat") {
           const evRoom = ev.room || "lab";
-          if (evRoom === state.activeRoom) {
+          const viewingRoom =
+            state.activeView === "chat" &&
+            evRoom === state.activeRoom &&
+            (isDesktop() || state.inConversation);
+          if (viewingRoom) {
             const mine = ev.sender.toLowerCase() === state.user.toLowerCase();
             appendChatBubble(ev.sender, ev.role, ev.body, mine, true);
-          } else {
-            state.unread[evRoom] = (state.unread[evRoom] || 0) + 1;
-            renderRoomsAndDms();
+            if (!mine && ev.id) {
+              markRoomRead(evRoom, ev.id);
+            }
           }
+          needRoomsRefresh = true;
         } else if (ev.type === "system") {
           const evRoom = ev.room || "lab";
-          if (evRoom === state.activeRoom) {
+          const viewingRoom =
+            state.activeView === "chat" &&
+            evRoom === state.activeRoom &&
+            (isDesktop() || state.inConversation);
+          if (viewingRoom) {
             appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", true);
           }
+          needRoomsRefresh = true;
         } else if (ev.type === "mod_notice") {
           appendSystemPill(ev.text || "", true, true);
         } else if (ev.type === "role_updated") {
@@ -897,20 +1388,19 @@
         } else if (ev.type === "accounts_list") {
           refreshAccounts();
         } else if (ev.type === "server_log_history") {
-          el.liveLogBox.textContent = "";
-          state.logLines = 0;
-          for (const line of ev.entries || []) {
-            appendLogLine(line);
-          }
+          state.allLogs = (ev.entries || []).slice(-250);
+          renderLogEntries();
         } else if (ev.type === "server_log") {
           appendLogLine(ev.entry || "");
         } else if (ev.type === "wire") {
           el.wirePayload.textContent = ev.payload || "";
         } else if (ev.type === "server_urls") {
-          const best = ev.public_url || ev.lan_url || ev.local_url;
-          if (best) el.consoleUrlText.textContent = best;
+          const lan = ev.lan_url || ev.local_url;
+          if (lan) el.consoleUrlText.textContent = lan;
           if (ev.public_url) {
             state.publicUrlActive = true;
+            el.consolePublicUrlText.textContent = ev.public_url;
+            el.consolePublicUrlText.classList.remove("hidden");
             el.publicUrlBtn.textContent = "Public link active";
             el.publicUrlBtn.disabled = true;
             setStatus(el.urlStatus, `Public link ready: ${ev.public_url}`, "ok");
@@ -932,12 +1422,10 @@
     el.connBadge.className = "ok-text";
   }
 
-  el.tabSignIn.addEventListener("click", () => setAuthMode(false));
-  el.tabRegister.addEventListener("click", () => setAuthMode(true));
-
-  async function enterSession(sessionData, initialRoom, initialView) {
+  async function enterSession(sessionData, initialRoom, initialView, initialInChat, initialConsoleTab) {
     const targetRoom = initialRoom || "lab";
     const targetView = initialView === "console" && sessionData.role === "admin" ? "console" : "chat";
+    const targetInChat = Boolean(initialInChat);
 
     state.sid = sessionData.sid;
     state.user = sessionData.user;
@@ -946,28 +1434,38 @@
     state.sessionStartedAt = sessionData.joined_at || Date.now() / 1000;
     state.activeView = targetView;
     state.activeRoom = targetRoom;
-    state.unread = {};
+    state.inConversation = targetInChat;
+    state.allLogs = (sessionData.log_history || []).slice(-250);
 
-    saveStoredSession(state.sid, state.activeRoom, state.activeView);
+    saveStoredSession(state.sid, state.activeRoom, state.activeView, state.inConversation);
 
     clearMessagesPane();
-    el.liveLogBox.textContent = "";
-    state.logLines = 0;
-    for (const line of sessionData.log_history || []) {
-      appendLogLine(line);
-    }
+    renderLogEntries();
 
     el.authScreen.classList.add("hidden");
     el.appShell.classList.remove("hidden");
     setProtoMode("tcp");
     applyRoleUI();
     setActiveView(targetView);
+    setConsoleTab(initialConsoleTab || "overview");
+
+    if (window.history && window.history.replaceState) {
+      if (!targetInChat || isDesktop()) {
+        window.history.replaceState({ netchat: "list" }, "");
+      } else if (!window.history.state || window.history.state.netchat !== "conv") {
+        window.history.replaceState({ netchat: "list" }, "");
+      }
+    }
 
     await pollOnce();
     await refreshRooms();
-    const ok = await switchRoom(targetRoom);
-    if (!ok && targetRoom !== "lab") {
-      await switchRoom("lab");
+
+    if (isDesktop() || targetInChat) {
+      await openConversation(targetRoom, targetInChat);
+    } else {
+      el.chatView.classList.remove("in-conversation");
+      updateTabBarVisibility();
+      renderChatList();
     }
 
     if (state.pollTimer) {
@@ -978,12 +1476,15 @@
     }
     state.pollTimer = setInterval(pollOnce, 800);
     state.uiTimer = setInterval(() => {
-      renderOnlineList();
-      if (state.role === "admin" && state.activeView === "console") {
+      updatePresenceState();
+      if (state.role === "admin" && state.activeView === "console" && state.consoleTab === "people") {
         renderConsolePeople();
       }
     }, 1000);
   }
+
+  el.tabSignIn.addEventListener("click", () => setAuthMode(false));
+  el.tabRegister.addEventListener("click", () => setAuthMode(true));
 
   el.authForm.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1018,10 +1519,11 @@
       return;
     }
 
-    await enterSession(res, "lab", "chat");
+    await enterSession(res, "lab", "chat", false, "overview");
   });
 
   async function doLogout() {
+    closeSheet(false);
     if (state.sid) {
       try {
         await api("/api/logout", { sid: state.sid });
@@ -1031,26 +1533,89 @@
     resetToAuth("Logged out.", false);
   }
 
-  el.chatLogoutBtn.addEventListener("click", doLogout);
-  el.adminLogoutBtn.addEventListener("click", doLogout);
+  el.logoutBtn.addEventListener("click", doLogout);
 
   el.tabChatView.addEventListener("click", () => setActiveView("chat"));
   el.tabConsoleView.addEventListener("click", () => setActiveView("console"));
+  el.mobTabChats.addEventListener("click", () => setActiveView("chat"));
+  el.mobTabConsole.addEventListener("click", () => setActiveView("console"));
 
-  el.toggleGroupFormBtn.addEventListener("click", async () => {
-    const opening = el.createGroupForm.classList.contains("hidden");
-    el.createGroupForm.classList.toggle("hidden", !opening);
-    setStatus(el.groupCreateStatus, "", "muted");
-    if (opening) {
-      el.groupNameInput.value = "";
-      await refreshRooms();
-      renderGroupMemberChips();
-      el.groupNameInput.focus();
+  for (const btn of el.consoleSeg.querySelectorAll("button[data-console-tab]")) {
+    btn.addEventListener("click", () => setConsoleTab(btn.dataset.consoleTab));
+  }
+
+  el.myAvatarBtn.addEventListener("click", () => {
+    updatePresenceState();
+    openSheet("profile", true);
+  });
+  el.navProfileBtn.addEventListener("click", () => {
+    updatePresenceState();
+    openSheet("profile", true);
+  });
+  el.profileCloseBtn.addEventListener("click", () => closeSheet(false));
+
+  el.newChatBtn.addEventListener("click", async () => {
+    setNewMode("dm");
+    el.dmSearchInput.value = "";
+    el.groupNameInput.value = "";
+    openSheet("new", true);
+    await refreshRooms();
+    renderDmPicker();
+  });
+  el.newCloseBtn.addEventListener("click", () => closeSheet(false));
+  el.tabNewDm.addEventListener("click", () => setNewMode("dm"));
+  el.tabNewGroup.addEventListener("click", () => setNewMode("group"));
+  el.dmSearchInput.addEventListener("input", renderDmPicker);
+
+  el.chatSearchInput.addEventListener("input", renderChatList);
+  el.peopleSearchInput.addEventListener("input", renderConsolePeople);
+  el.logFilterInput.addEventListener("input", renderLogEntries);
+  el.clearLogFilterBtn.addEventListener("click", () => {
+    el.logFilterInput.value = "";
+    renderLogEntries();
+  });
+
+  el.convBackBtn.addEventListener("click", () => closeConversation(false));
+  el.convTitleBtn.addEventListener("click", async () => {
+    if (!state.activeRoom.startsWith("grp:")) return;
+    await refreshRooms();
+    renderGroupInfoSheet();
+    openSheet("group", true);
+  });
+  el.groupInfoCloseBtn.addEventListener("click", () => closeSheet(false));
+  el.personCloseBtn.addEventListener("click", () => closeSheet(false));
+
+  el.sheetBackdrop.addEventListener("click", (e) => {
+    if (e.target === el.sheetBackdrop) {
+      closeSheet(false);
     }
   });
 
-  el.cancelGroupBtn.addEventListener("click", () => {
-    el.createGroupForm.classList.add("hidden");
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.activeSheet) {
+      closeSheet(false);
+    }
+  });
+
+  window.addEventListener("popstate", (e) => {
+    if (state.activeSheet) {
+      closeSheet(true);
+      return;
+    }
+    const navKind = e.state && e.state.netchat;
+    if (state.inConversation && navKind !== "conv") {
+      closeConversation(true);
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    dockPersonActionsCard();
+    if (state.sid) {
+      renderChatList();
+      if (state.role === "admin" && state.activeView === "console" && state.consoleTab === "people") {
+        renderConsolePeople();
+      }
+    }
   });
 
   el.createGroupForm.addEventListener("submit", async (e) => {
@@ -1066,10 +1631,10 @@
       setStatus(el.groupCreateStatus, res.message || "Could not create group.", "err");
       return;
     }
-    el.createGroupForm.classList.add("hidden");
     await refreshRooms();
+    closeSheet(false, true);
     if (res.group && res.group.id) {
-      await switchRoom(res.group.id);
+      await openConversation(res.group.id, true);
     }
   });
 
@@ -1086,7 +1651,23 @@
     const res = await api("/api/groups/leave", { sid: state.sid, room: state.activeRoom });
     if (res.ok) {
       await refreshRooms();
-      await switchRoom("lab");
+      if (isDesktop()) {
+        closeSheet(false);
+        await openConversation("lab", false);
+      } else {
+        state.activeRoom = "lab";
+        closeSheet(false, true);
+        state.inConversation = false;
+        el.chatView.classList.remove("in-conversation");
+        updateTabBarVisibility();
+        saveStoredNav();
+        renderChatList();
+        if (window.history && window.history.state && window.history.state.netchat === "sheet") {
+          window.history.go(-2);
+        } else {
+          closeConversation(false);
+        }
+      }
     } else {
       setStatus(el.groupActionStatus, res.message || "Could not leave group.", "err");
     }
@@ -1130,7 +1711,8 @@
   el.tabUdpMode.addEventListener("click", () => setProtoMode("udp"));
   el.lossSlider.addEventListener("input", () => {
     if (state.protoMode === "udp") {
-      el.lossValue.textContent = `${el.lossSlider.value}%`;
+      state.udpLoss = Number(el.lossSlider.value);
+      el.lossValue.textContent = `${state.udpLoss}%`;
     }
   });
 
@@ -1149,7 +1731,9 @@
   });
 
   el.copyUrlBtn.addEventListener("click", async () => {
-    const url = el.consoleUrlText.textContent.trim();
+    const url = (el.consolePublicUrlText.classList.contains("hidden")
+      ? el.consoleUrlText.textContent
+      : el.consolePublicUrlText.textContent).trim();
     if (!url) return;
     try {
       await navigator.clipboard.writeText(url);
@@ -1167,7 +1751,8 @@
       return;
     }
     if (res.public_url) {
-      el.consoleUrlText.textContent = res.public_url;
+      el.consolePublicUrlText.textContent = res.public_url;
+      el.consolePublicUrlText.classList.remove("hidden");
       el.publicUrlBtn.textContent = "Public link active";
       el.publicUrlBtn.disabled = true;
       setStatus(el.urlStatus, `Public link ready: ${res.public_url}`, "ok");
@@ -1263,7 +1848,7 @@
     try {
       const res = await api(url);
       if (res && res.ok) {
-        await enterSession(res, stored.room, stored.view);
+        await enterSession(res, stored.room, stored.view, stored.inChat, stored.consoleTab);
         return;
       }
       if (res && res._httpStatus === 401 && hadSid) {
@@ -1273,5 +1858,6 @@
     el.authScreen.classList.remove("hidden");
   }
 
+  initThemeControls();
   restoreSessionOnLoad();
 })();

@@ -158,6 +158,14 @@ class WebBridge:
                         res,
                         {"Set-Cookie": "netchat_sid=; Path=/; SameSite=Lax; Max-Age=0"},
                     )
+                elif parsed.path == "/api/room/read":
+                    sid = str(data.get("sid", "")) or self._get_cookie_sid()
+                    code, res = bridge.chat_server.handle_web_room_read(
+                        sid,
+                        str(data.get("room", "lab") or "lab"),
+                        data.get("last_id"),
+                    )
+                    self._send_json(code, res)
                 elif parsed.path == "/api/chat":
                     code, res = bridge.chat_server.handle_web_chat(
                         str(data.get("sid", "")),

@@ -2,16 +2,28 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" id="metaThemeColor" content="#0C111B">
   <title>NetChat</title>
-  <link rel="stylesheet" href="/app.css?v=2">
+  <script>
+    (function () {
+      var pref = "system";
+      try { pref = localStorage.getItem("netchat.theme") || "system"; } catch (_e) {}
+      if (pref !== "light" && pref !== "dark" && pref !== "system") pref = "system";
+      var dark = pref === "dark" || (pref === "system" && (!window.matchMedia || window.matchMedia("(prefers-color-scheme: dark)").matches));
+      var resolved = dark ? "dark" : "light";
+      document.documentElement.dataset.theme = resolved;
+      var meta = document.getElementById("metaThemeColor");
+      if (meta) meta.setAttribute("content", resolved === "light" ? "#EEF1F6" : "#0C111B");
+    })();
+  </script>
+  <link rel="stylesheet" href="/app.css?v=3">
 </head>
 <body>
   <div class="bg-stage">
     <div class="orbs" aria-hidden="true">
       <div class="orb orb-1"></div>
       <div class="orb orb-2"></div>
-      <div class="orb orb-3"></div>
     </div>
 
     <section id="authScreen" class="auth-wrap">
@@ -29,231 +41,352 @@
 
         <input id="authUser" aria-label="Username" placeholder="Username" autocomplete="username" required>
         <input id="authPass" type="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required>
-        <input id="authConfirm" class="in hidden" type="password" aria-label="Confirm password" placeholder="Confirm password" autocomplete="new-password">
+        <input id="authConfirm" type="password" class="hidden" aria-label="Confirm password" placeholder="Confirm password" autocomplete="new-password">
 
         <div id="authStatus" class="muted" aria-live="polite"></div>
-        <button id="authSubmit" class="btn-primary" type="submit" style="min-height:52px">Sign in</button>
+
+        <button type="submit" id="authSubmit" class="btn-primary">Sign in</button>
       </form>
+
+      <div class="glass theme-bar">
+        <span class="muted">Theme</span>
+        <div id="authThemeSeg" class="seg seg-3" data-idx="0" role="tablist" aria-label="Theme preference">
+          <span class="th" aria-hidden="true"></span>
+          <button type="button" data-theme-choice="system" role="tab" aria-selected="true">System</button>
+          <button type="button" data-theme-choice="light" role="tab" aria-selected="false">Light</button>
+          <button type="button" data-theme-choice="dark" role="tab" aria-selected="false">Dark</button>
+        </div>
+      </div>
     </section>
 
     <section id="appShell" class="app-shell hidden">
-      <div id="adminNav" class="glass top-nav hidden">
+      <header id="topNav" class="top-nav hidden">
         <div class="row">
           <span id="navBrand" class="av">A</span>
-          <div>
-            <div id="navIdentity" style="font-weight:700">admin</div>
-            <div class="muted">Admin session</div>
-          </div>
+          <strong>NetChat</strong>
         </div>
-        <div id="viewSeg" class="seg" style="width:240px" role="tablist" aria-label="Admin views">
+
+        <div id="viewSeg" class="seg top-nav-seg" role="tablist" aria-label="App view">
           <span class="th" aria-hidden="true"></span>
-          <button type="button" id="tabChatView" role="tab" aria-selected="true">Chat</button>
+          <button type="button" id="tabChatView" role="tab" aria-selected="true">Chats</button>
           <button type="button" id="tabConsoleView" role="tab" aria-selected="false">Console</button>
         </div>
-        <button type="button" id="adminLogoutBtn" class="btn-secondary">Log out</button>
-      </div>
 
-      <div id="chatView" class="chat-layout">
-        <aside class="glass col chat-sidebar">
-          <div class="row">
-            <span id="myAvatar" class="av">U</span>
-            <div class="person-meta">
-              <div id="myName" class="person-name">User</div>
-              <div id="myMeta" class="muted">Member</div>
+        <div class="row">
+          <span id="navIdentity" class="muted"></span>
+          <button type="button" id="navProfileBtn" class="btn-secondary btn-compact">Account</button>
+        </div>
+      </header>
+
+      <div id="chatView" class="chat-view">
+        <aside id="chatListPane" class="chat-list-pane">
+          <div class="chat-list-header">
+            <div class="chat-list-title-wrap">
+              <button type="button" id="myAvatarBtn" class="av-btn" aria-label="Open profile and settings">
+                <span id="myAvatar" class="av">A</span>
+              </button>
+              <h1>Chats</h1>
             </div>
-          </div>
-          <div class="col" style="gap:4px">
-            <div id="myStatusLine" class="ok-text">Status: Active</div>
-            <div id="mySinceLine" class="muted">Member since: -</div>
+            <button type="button" id="newChatBtn" class="btn-primary btn-compact">New</button>
           </div>
 
-          <div class="row" style="justify-content:space-between;margin-top:4px">
-            <h2>Rooms &amp; groups</h2>
-            <button type="button" id="toggleGroupFormBtn" class="btn-secondary">New group</button>
-          </div>
+          <input id="chatSearchInput" type="search" aria-label="Search chats" placeholder="Search chats">
 
-          <form id="createGroupForm" class="col group-form hidden">
-            <input id="groupNameInput" aria-label="Group name" placeholder="Group name" maxlength="32">
-            <div class="muted">Select members</div>
-            <div id="groupMemberChips" class="chip-wrap"></div>
-            <div id="groupCreateStatus" class="muted" aria-live="polite"></div>
-            <div class="row">
-              <button type="submit" class="btn-primary" style="flex:1">Create</button>
-              <button type="button" id="cancelGroupBtn" class="btn-secondary" style="flex:1">Cancel</button>
-            </div>
-          </form>
-
-          <div id="roomsList" class="rooms-list"></div>
-
-          <h2 style="margin-top:4px">Direct messages</h2>
-          <div id="dmUsersList" class="online-list"></div>
-
-          <h2 style="margin-top:4px">Online now</h2>
-          <div id="onlineList" class="online-list"></div>
-
-          <div id="modPanel" class="col mod-card hidden">
-            <h2>Moderator tools</h2>
-            <select id="modUserSelect" aria-label="Select user to moderate"></select>
-            <select id="modDurSelect" aria-label="Suspension duration">
-              <option value="60">1 minute</option>
-              <option value="300" selected>5 minutes</option>
-              <option value="900">15 minutes</option>
-              <option value="3600">60 minutes</option>
-              <option value="315360000">Indefinite</option>
-            </select>
-            <div class="row">
-              <button type="button" id="modSuspendBtn" class="btn-secondary" style="flex:1">Suspend</button>
-              <button type="button" id="modUnsuspendBtn" class="btn-secondary" style="flex:1">Unsuspend</button>
-            </div>
-            <div id="modStatus" class="muted" aria-live="polite"></div>
-          </div>
-
-          <button type="button" id="chatLogoutBtn" class="btn-secondary" style="margin-top:auto">Log out</button>
+          <div id="chatList" class="chat-scroll" aria-label="Conversations"></div>
         </aside>
 
-        <main class="glass col chat-main">
-          <div class="row" style="justify-content:space-between">
-            <div>
-              <h1 id="roomTitle" style="font-size:26px">Lab room</h1>
-              <div id="roomSubtitle" class="muted">Public network room</div>
-            </div>
+        <main id="convPane" class="conv-pane">
+          <div class="conv-header">
+            <button type="button" id="convBackBtn" class="btn-secondary conv-back-btn" aria-label="Back to chat list">Back</button>
+            <button type="button" id="convTitleBtn" class="conv-title-btn">
+              <div class="av-wrap">
+                <span id="convAvatar" class="av">L</span>
+                <span id="convOnlineDot" class="online-dot hidden"></span>
+              </div>
+              <div class="conv-title-meta">
+                <span id="convTitle" class="conv-title-text">Lab room</span>
+                <span id="convSubtitle" class="conv-sub-text">Public channel</span>
+              </div>
+            </button>
             <span id="connBadge" class="ok-text">Connected</span>
           </div>
 
-          <div id="groupActionsBar" class="group-bar hidden">
-            <select id="groupAddSelect" aria-label="Add member to group"></select>
-            <button type="button" id="groupAddBtn" class="btn-secondary">Add member</button>
-            <button type="button" id="groupLeaveBtn" class="btn-danger">Leave group</button>
-            <span id="groupActionStatus" class="muted" aria-live="polite"></span>
-          </div>
-
-          <div id="msgList" class="msg-list">
+          <div id="msgList" class="msg-list" aria-live="polite">
             <div class="msg-spacer"></div>
           </div>
 
-          <div id="mutedBanner" class="muted-banner hidden" aria-live="polite"></div>
-
-          <form id="chatForm" class="composer">
-            <input id="chatInput" aria-label="Message" placeholder="Message" autocomplete="off">
-            <button id="sendBtn" class="btn-primary" type="submit">Send</button>
-          </form>
+          <div class="conv-footer">
+            <div id="mutedBanner" class="sys-pill warn hidden"></div>
+            <form id="chatForm" class="composer">
+              <input id="chatInput" aria-label="Message" placeholder="Message Lab room" autocomplete="off">
+              <button type="submit" id="sendBtn" class="btn-primary">Send</button>
+            </form>
+          </div>
         </main>
       </div>
 
-      <div id="consoleView" class="col hidden" style="gap:18px">
-        <header class="glass console-header">
-          <div>
-            <h1 style="font-size:28px">Server console</h1>
-            <div id="consolePorts" class="ok-text">Running: TCP 5000, UDP 5001, web 8080</div>
+      <section id="consoleView" class="console-view hidden">
+        <div class="console-top">
+          <h2>Server Console</h2>
+          <div id="consoleSeg" class="seg seg-4" data-idx="0" role="tablist" aria-label="Console sections">
+            <span class="th" aria-hidden="true"></span>
+            <button type="button" data-console-tab="overview" role="tab" aria-selected="true">Overview</button>
+            <button type="button" data-console-tab="people" role="tab" aria-selected="false">People</button>
+            <button type="button" data-console-tab="lab" role="tab" aria-selected="false">Network lab</button>
+            <button type="button" data-console-tab="log" role="tab" aria-selected="false">Log</button>
           </div>
-          <div class="row">
-            <span id="consoleUrlText" class="console-url">http://127.0.0.1:8080</span>
-            <button type="button" id="copyUrlBtn" class="btn-secondary">Copy link</button>
-            <button type="button" id="publicUrlBtn" class="btn-primary">Create public link</button>
-          </div>
-          <div id="urlStatus" class="muted" style="flex-basis:100%" aria-live="polite"></div>
-        </header>
+        </div>
 
-        <div class="console-grid">
-          <div class="col console-left" style="gap:18px">
-            <section class="glass col">
-              <div class="row" style="justify-content:space-between">
-                <div class="row">
-                  <h2>Packet lane</h2>
-                  <span class="muted">Simulation</span>
-                </div>
-                <div id="protoSeg" class="seg" style="width:200px" role="tablist" aria-label="Packet lane protocol">
-                  <span class="th" aria-hidden="true"></span>
-                  <button type="button" id="tabTcpMode" role="tab" aria-selected="true">TCP</button>
-                  <button type="button" id="tabUdpMode" role="tab" aria-selected="false">UDP</button>
-                </div>
+        <div id="consolePanelOverview" class="console-tab-panel">
+          <div class="overview-grid">
+            <div class="col">
+              <div class="glass col">
+                <h2>Server status</h2>
+                <div id="consolePorts" class="muted">Running on TCP 5000, UDP 5001, web 8080</div>
               </div>
 
-              <div class="slider-row">
-                <label for="lossSlider" class="muted" style="white-space:nowrap">Packet loss</label>
-                <input id="lossSlider" type="range" min="0" max="80" value="40" disabled>
-                <span id="lossValue" class="muted" style="min-width:44px;text-align:right">0%</span>
+              <div class="glass col">
+                <h2>Share this server</h2>
+                <div class="col-sm">
+                  <div class="muted">LAN link</div>
+                  <div class="row-between">
+                    <span id="consoleUrlText" class="console-url">Loading...</span>
+                    <button type="button" id="copyUrlBtn" class="btn-secondary btn-compact">Copy</button>
+                  </div>
+                </div>
+                <div class="col-sm">
+                  <div class="muted">Internet link</div>
+                  <div id="consolePublicUrlText" class="console-url hidden"></div>
+                  <div class="row">
+                    <button type="button" id="publicUrlBtn" class="btn-primary">Create public link</button>
+                  </div>
+                </div>
+                <div id="urlStatus" class="muted" aria-live="polite"></div>
               </div>
+            </div>
 
+            <form id="pwForm" class="glass col">
+              <h2>Admin password</h2>
+              <input id="pwCurrent" type="password" aria-label="Current password" placeholder="Current password" autocomplete="current-password" required>
+              <input id="pwNew" type="password" aria-label="New password" placeholder="New password" autocomplete="new-password" required>
+              <input id="pwConfirm" type="password" aria-label="Confirm new password" placeholder="Confirm new password" autocomplete="new-password" required>
+              <button type="submit" class="btn-primary">Update password</button>
+              <div id="pwStatus" class="muted" aria-live="polite"></div>
+            </form>
+          </div>
+        </div>
+
+        <div id="consolePanelPeople" class="console-tab-panel hidden">
+          <div class="people-split">
+            <div class="glass people-list-panel">
+              <div class="row-between">
+                <h2>People</h2>
+                <span id="peopleCountBadge" class="muted">0 accounts</span>
+              </div>
+              <input id="peopleSearchInput" type="search" aria-label="Search accounts" placeholder="Search people">
+              <div id="peopleList" class="people-scroll"></div>
+            </div>
+
+            <aside id="personActionsSlotDesktop" class="glass person-actions-panel">
+              <div id="personEmptyHint" class="empty-state">Select a person to manage.</div>
+              <div id="personActionsCard" class="col hidden">
+                <div class="row-between">
+                  <h2 id="selectedPersonTitle">Actions</h2>
+                  <button type="button" id="personCloseBtn" class="btn-secondary btn-compact hidden">Done</button>
+                </div>
+                <div id="selectedPersonBadges" class="badge-row"></div>
+                <div id="adminDurWrap" class="col-sm">
+                  <label for="adminDurSelect" class="muted">Duration (suspend / mute)</label>
+                  <select id="adminDurSelect" aria-label="Duration">
+                    <option value="300">5 minutes</option>
+                    <option value="900">15 minutes</option>
+                    <option value="3600">60 minutes</option>
+                    <option value="315360000">Indefinite</option>
+                  </select>
+                </div>
+                <div id="adminModButtons" class="row">
+                  <button type="button" id="actSuspendBtn" class="btn-secondary">Suspend</button>
+                  <button type="button" id="actMuteBtn" class="btn-secondary">Mute</button>
+                  <button type="button" id="actRoleBtn" class="btn-secondary">Give mod</button>
+                </div>
+                <div class="danger-zone">
+                  <button type="button" id="actBanBtn" class="btn-danger">Ban</button>
+                  <div id="banConfirmBox" class="col confirm-box hidden">
+                    <div id="banConfirmText">Permanently ban this account?</div>
+                    <div class="row">
+                      <button type="button" id="confirmBanYes" class="btn-danger" style="flex:1">Confirm ban</button>
+                      <button type="button" id="confirmBanNo" class="btn-secondary" style="flex:1">Cancel</button>
+                    </div>
+                  </div>
+                </div>
+                <div id="adminActionStatus" class="muted" aria-live="polite"></div>
+              </div>
+            </aside>
+          </div>
+        </div>
+
+        <div id="consolePanelLab" class="console-tab-panel hidden">
+          <div class="lab-grid">
+            <div class="glass col">
+              <div class="row-between">
+                <h2>Packet lane</h2>
+                <span class="badge">Simulation</span>
+              </div>
+              <div id="protoSeg" class="seg" role="tablist" aria-label="Protocol mode">
+                <span class="th" aria-hidden="true"></span>
+                <button type="button" id="tabTcpMode" role="tab" aria-selected="true">TCP reliable</button>
+                <button type="button" id="tabUdpMode" role="tab" aria-selected="false">UDP loss</button>
+              </div>
+              <div class="row-between">
+                <label for="lossSlider" class="muted">Packet loss</label>
+                <span id="lossValue" class="ok-text">0%</span>
+              </div>
+              <input id="lossSlider" type="range" min="0" max="80" value="0" disabled aria-label="Packet loss">
               <div id="laneTrack" class="lane-track" aria-hidden="true">
                 <div class="lane-line"></div>
-                <div class="dot-carrier"><span class="dot"></span></div>
-                <div class="dot-carrier"><span class="dot"></span></div>
-                <div class="dot-carrier"><span class="dot"></span></div>
-                <div class="dot-carrier"><span class="dot"></span></div>
-                <div class="dot-carrier"><span class="dot"></span></div>
+                <span class="dot-carrier"><span class="dot"></span></span>
+                <span class="dot-carrier"><span class="dot"></span></span>
+                <span class="dot-carrier"><span class="dot"></span></span>
+                <span class="dot-carrier"><span class="dot"></span></span>
+                <span class="dot-carrier"><span class="dot"></span></span>
               </div>
-
-              <div class="row" style="justify-content:space-between">
-                <span id="burstResult" class="muted" aria-live="polite">TCP delivers every packet</span>
-                <button type="button" id="burstBtn" class="btn-primary">Send 5 test packets</button>
+              <div class="row-between">
+                <div id="burstResult" class="muted">TCP delivers every packet</div>
+                <button type="button" id="burstBtn" class="btn-primary">Send 5 packets</button>
               </div>
-            </section>
-
-            <section class="glass col">
-              <h2>Wire inspector</h2>
-              <code id="wirePayload" class="wire-code">Waiting for next encrypted chat payload...</code>
-              <div class="muted">Browser messages travel as plain HTTP to the server; desktop clients receive encrypted ENC$ payloads.</div>
-            </section>
-
-            <section class="glass col">
-              <h2>Live log</h2>
-              <div id="liveLogBox" class="log-box"></div>
-            </section>
-
-            <section class="glass col">
-              <h2>Change password</h2>
-              <form id="pwForm" class="col">
-                <input id="pwCurrent" type="password" aria-label="Current password" placeholder="Current password" required>
-                <div class="row">
-                  <input id="pwNew" type="password" aria-label="New password" placeholder="New password" style="flex:1" required>
-                  <input id="pwConfirm" type="password" aria-label="Confirm new password" placeholder="Confirm new password" style="flex:1" required>
-                </div>
-                <div class="row" style="justify-content:space-between">
-                  <span id="pwStatus" class="muted" aria-live="polite"></span>
-                  <button type="submit" class="btn-secondary">Update password</button>
-                </div>
-              </form>
-            </section>
-          </div>
-
-          <aside class="glass col console-right">
-            <h2>People</h2>
-            <div id="peopleList" class="col" style="gap:8px;max-height:360px;overflow-y:auto"></div>
-
-            <div id="consoleActionsWrap" class="col hidden" style="margin-top:8px">
-              <h2 id="selectedPersonTitle">Actions</h2>
-              <select id="adminDurSelect" aria-label="Action duration">
-                <option value="60">1 minute</option>
-                <option value="300" selected>5 minutes</option>
-                <option value="900">15 minutes</option>
-                <option value="3600">60 minutes</option>
-                <option value="315360000">Indefinite</option>
-              </select>
-
-              <div class="row">
-                <button type="button" id="actSuspendBtn" class="btn-secondary">Suspend</button>
-                <button type="button" id="actMuteBtn" class="btn-secondary">Mute</button>
-                <button type="button" id="actRoleBtn" class="btn-secondary">Give mod</button>
-                <button type="button" id="actBanBtn" class="btn-danger">Ban</button>
-              </div>
-
-              <div id="banConfirmBox" class="col confirm-box hidden">
-                <div id="banConfirmText">Permanently ban this account?</div>
-                <div class="row">
-                  <button type="button" id="confirmBanYes" class="btn-danger" style="flex:1">Confirm ban</button>
-                  <button type="button" id="confirmBanNo" class="btn-secondary" style="flex:1">Cancel</button>
-                </div>
-              </div>
-
-              <div id="adminActionStatus" class="muted" aria-live="polite"></div>
             </div>
-          </aside>
+
+            <div class="glass col">
+              <h2>Wire inspector</h2>
+              <div class="muted">Latest encrypted payload seen on server</div>
+              <div id="wirePayload" class="wire-box">Waiting for an encrypted message...</div>
+            </div>
+          </div>
         </div>
-      </div>
+
+        <div id="consolePanelLog" class="console-tab-panel hidden">
+          <div class="glass col" style="flex:1;min-height:0">
+            <div class="row-between">
+              <h2>Live log</h2>
+              <button type="button" id="clearLogFilterBtn" class="btn-secondary btn-compact hidden">Clear</button>
+            </div>
+            <input id="logFilterInput" type="search" aria-label="Filter server log" placeholder="Filter log entries">
+            <div id="liveLogBox" class="log-box" aria-live="polite"></div>
+          </div>
+        </div>
+      </section>
+
+      <nav id="mobileTabBar" class="mobile-tabbar hidden" aria-label="Admin navigation">
+        <button type="button" id="mobTabChats" class="active">Chats</button>
+        <button type="button" id="mobTabConsole">Console</button>
+      </nav>
     </section>
+
+    <div id="sheetBackdrop" class="sheet-backdrop hidden" role="dialog" aria-modal="true">
+      <div id="profileSheet" class="sheet-card hidden">
+        <div class="row-between">
+          <div class="row">
+            <span id="profileAvatar" class="av">A</span>
+            <div>
+              <h2 id="profileName">user</h2>
+              <div id="profileMeta" class="muted">Member</div>
+            </div>
+          </div>
+          <button type="button" id="profileCloseBtn" class="btn-secondary btn-compact">Done</button>
+        </div>
+
+        <div class="col-sm">
+          <div id="profileStatusLine" class="ok-text">Online</div>
+          <div id="profileSinceLine" class="muted">Online 00m 00s</div>
+        </div>
+
+        <div class="theme-bar">
+          <span class="muted">Theme</span>
+          <div id="profileThemeSeg" class="seg seg-3" data-idx="0" role="tablist" aria-label="Theme preference">
+            <span class="th" aria-hidden="true"></span>
+            <button type="button" data-theme-choice="system" role="tab" aria-selected="true">System</button>
+            <button type="button" data-theme-choice="light" role="tab" aria-selected="false">Light</button>
+            <button type="button" data-theme-choice="dark" role="tab" aria-selected="false">Dark</button>
+          </div>
+        </div>
+
+        <div id="modPanel" class="surface-card col hidden">
+          <h2>Moderator tools</h2>
+          <select id="modUserSelect" aria-label="Select user to moderate"></select>
+          <select id="modDurSelect" aria-label="Suspension duration">
+            <option value="300">5 minutes</option>
+            <option value="900">15 minutes</option>
+            <option value="3600">60 minutes</option>
+            <option value="86400">24 hours</option>
+          </select>
+          <div class="row">
+            <button type="button" id="modSuspendBtn" class="btn-danger" style="flex:1">Suspend</button>
+            <button type="button" id="modUnsuspendBtn" class="btn-secondary" style="flex:1">Unsuspend</button>
+          </div>
+          <div id="modStatus" class="muted" aria-live="polite"></div>
+        </div>
+
+        <button type="button" id="logoutBtn" class="btn-danger">Log out</button>
+      </div>
+
+      <div id="newSheet" class="sheet-card hidden">
+        <div class="row-between">
+          <h2>New conversation</h2>
+          <button type="button" id="newCloseBtn" class="btn-secondary btn-compact">Cancel</button>
+        </div>
+
+        <div id="newModeSeg" class="seg" role="tablist" aria-label="New conversation type">
+          <span class="th" aria-hidden="true"></span>
+          <button type="button" id="tabNewDm" role="tab" aria-selected="true">Direct message</button>
+          <button type="button" id="tabNewGroup" role="tab" aria-selected="false">Create group</button>
+        </div>
+
+        <div id="newDmSection" class="col">
+          <input id="dmSearchInput" type="search" aria-label="Find a person" placeholder="Search people">
+          <div id="dmPickList" class="sheet-list"></div>
+        </div>
+
+        <form id="createGroupForm" class="col hidden">
+          <input id="groupNameInput" aria-label="Group name" placeholder="Group name" maxlength="32" required>
+          <div class="muted">Select members to add</div>
+          <div id="groupMemberChips" class="chip-wrap"></div>
+          <div id="groupCreateStatus" class="muted" aria-live="polite"></div>
+          <button type="submit" class="btn-primary">Create group</button>
+        </form>
+      </div>
+
+      <div id="groupInfoSheet" class="sheet-card hidden">
+        <div class="row-between">
+          <div>
+            <h2 id="groupInfoName">Group</h2>
+            <div id="groupInfoMeta" class="muted">0 members</div>
+          </div>
+          <button type="button" id="groupInfoCloseBtn" class="btn-secondary btn-compact">Done</button>
+        </div>
+
+        <div class="col-sm">
+          <div class="muted">Members</div>
+          <div id="groupMembersList" class="sheet-list"></div>
+        </div>
+
+        <div class="col-sm">
+          <div class="muted">Add person</div>
+          <div class="row">
+            <select id="groupAddSelect" aria-label="Add member to group" style="flex:1"></select>
+            <button type="button" id="groupAddBtn" class="btn-primary">Add</button>
+          </div>
+        </div>
+
+        <div id="groupActionStatus" class="muted" aria-live="polite"></div>
+        <button type="button" id="groupLeaveBtn" class="btn-danger">Leave group</button>
+      </div>
+
+      <div id="personSheet" class="sheet-card hidden">
+        <div id="personActionsSlotSheet"></div>
+      </div>
+    </div>
   </div>
 
-  <script src="/app.js?v=2"></script>
+  <script src="/app.js?v=3"></script>
 </body>
 </html>
