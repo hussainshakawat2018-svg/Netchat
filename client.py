@@ -630,3 +630,407 @@ class NetChatClientApp:
             self.ui_queue.put(("register_result", {"ok": False, "message": f"Connection failed: {exc}"}))
         except json.JSONDecodeError:
             self.ui_queue.put(("register_result", {"ok": False, "message": "Invalid response from server."}))
+
+    def open_staff_panel(self) -> None:
+        if not self.connected or self.assigned_role not in ("admin", "moderator"):
+            messagebox.showwarning("Access Denied", "Only Admins and Moderators can open this panel.")
+            return
+
+        if self.staff_window is not None and self.staff_window.winfo_exists():
+            self.staff_window.lift()
+            self.staff_window.focus_force()
+            self._request_accounts_list()
+            return
+
+        is_admin = self.assigned_role == "admin"
+        win = tk.Toplevel(self.root)
+        win.title("Admin Control Panel" if is_admin else "Moderator Control Panel")
+        win.geometry("820x520")
+        win.minsize(740, 460)
+        win.configure(bg="#F8FAFC")
+        self.staff_window = win
+
+        ui_font = ("Segoe UI", 10)
+        bold_font = ("Segoe UI", 10, "bold")
+
+        perm_text = (
+            "Permissions: Ban/Unban • Mute/Unmute • Suspend/Unsuspend • Assign Moderator Role"
+            if is_admin
+            else "Permissions: Suspend / Unsuspend regular users"
+        )
+        hdr = tk.Frame(win, bg="#0F172A", padx=12, pady=10)
+        hdr.pack(fill=tk.X, side=tk.TOP)
+        tk.Label(
+            hdr,
+            text=f"🛡️ {self.assigned_user} [{self.assigned_role.upper()}]",
+            bg="#0F172A",
+            fg="#FBBF24",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side=tk.LEFT)
+        tk.Label(hdr, text=perm_text, bg="#0F172A", fg="#CBD5E1", font=("Segoe UI", 9)).pack(side=tk.RIGHT)
+
+        fb_var = tk.StringVar(value="Choose a user from the table or dropdown and select an action.")
+        self.staff_feedback_var = fb_var
+        tk.Label(win, textvariable=fb_var, bg="#F1F5F9", fg="#0F172A", font=ui_font, anchor="w", padx=12, pady=6).pack(
+            fill=tk.X, side=tk.BOTTOM
+        )
+
+        if is_admin:
+            role_frame = tk.LabelFrame(
+                win,
+                text="Assign Moderator Role (Admin Only)",
+                bg="#EEF2FF",
+                fg="#1E1B4B",
+                font=bold_font,
+                padx=12,
+                pady=8,
+            )
+            role_frame.pack(fill=tk.X, side=tk.BOTTOM, padx=12, pady=(0, 6))
+
+            tk.Label(role_frame, text="Choose User:", bg="#EEF2FF", font=bold_font).pack(side=tk.LEFT)
+            target_var = tk.StringVar()
+            self.staff_target_var = target_var
+            user_combo = ttk.Combobox(role_frame, textvariable=target_var, state="readonly", width=18)
+            user_combo.pack(side=tk.LEFT, padx=(6, 12))
+            self.staff_user_combo = user_combo
+
+            tk.Button(
+                role_frame,
+                text="⭐ Give Moderator Role",
+                command=lambda: self._send_role_for_chosen_user("moderator"),
+                bg="#4F46E5",
+                fg="white",
+                font=bold_font,
+                relief=tk.FLAT,
+                padx=12,
+                pady=4,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=4)
+
+            tk.Button(
+                role_frame,
+                text="👤 Remove Moderator Role",
+                command=lambda: self._send_role_for_chosen_user("user"),
+                bg="#475569",
+                fg="white",
+                font=ui_font,
+                relief=tk.FLAT,
+                padx=12,
+                pady=4,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=4)
+
+            tk.Button(
+                role_frame,
+                text="🔄 Refresh",
+                command=self._request_accounts_list,
+                bg="#CBD5E1",
+                fg="#0F172A",
+                font=ui_font,
+                relief=tk.FLAT,
+                padx=10,
+                pady=4,
+                cursor="hand2",
+            ).pack(side=tk.RIGHT)
+        else:
+            self.staff_target_var = tk.StringVar()
+            self.staff_user_combo = None
+
+        ctrl = tk.Frame(win, bg="#E2E8F0", padx=12, pady=8)
+        ctrl.pack(fill=tk.X, side=tk.BOTTOM, padx=12, pady=(4, 6))
+
+        tk.Label(ctrl, text="Duration:", bg="#E2E8F0", font=bold_font).pack(side=tk.LEFT)
+        dur_var = tk.StringVar(value="5 Minutes")
+        self.staff_duration_var = dur_var
+        dur_combo = ttk.Combobox(
+            ctrl,
+            textvariable=dur_var,
+            values=list(_DURATION_MAP.keys()),
+            state="readonly",
+            width=12,
+        )
+        dur_combo.pack(side=tk.LEFT, padx=(6, 12))
+
+        tk.Button(
+            ctrl,
+            text="⏸ Suspend",
+            command=lambda: self._send_mod_action("suspend"),
+            bg="#D97706",
+            fg="white",
+            font=bold_font,
+            relief=tk.FLAT,
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        ).pack(side=tk.LEFT, padx=3)
+
+        tk.Button(
+            ctrl,
+            text="▶ Unsuspend",
+            command=lambda: self._send_mod_action("unsuspend"),
+            bg="#059669",
+            fg="white",
+            font=bold_font,
+            relief=tk.FLAT,
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        ).pack(side=tk.LEFT, padx=3)
+
+        if is_admin:
+            tk.Button(
+                ctrl,
+                text="🚫 Ban",
+                command=lambda: self._send_mod_action("ban"),
+                bg="#DC2626",
+                fg="white",
+                font=bold_font,
+                relief=tk.FLAT,
+                padx=10,
+                pady=4,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=3)
+
+            tk.Button(
+                ctrl,
+                text="✅ Unban",
+                command=lambda: self._send_mod_action("unban"),
+                bg="#16A34A",
+                fg="white",
+                font=bold_font,
+                relief=tk.FLAT,
+                padx=10,
+                pady=4,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=3)
+
+            tk.Button(
+                ctrl,
+                text="🔇 Mute",
+                command=lambda: self._send_mod_action("mute"),
+                bg="#7C3AED",
+                fg="white",
+                font=bold_font,
+                relief=tk.FLAT,
+                padx=10,
+                pady=4,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=3)
+
+            tk.Button(
+                ctrl,
+                text="🔊 Unmute",
+                command=lambda: self._send_mod_action("unmute"),
+                bg="#0284C7",
+                fg="white",
+                font=bold_font,
+                relief=tk.FLAT,
+                padx=10,
+                pady=4,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=3)
+        else:
+            tk.Button(
+                ctrl,
+                text="🔄 Refresh",
+                command=self._request_accounts_list,
+                bg="#CBD5E1",
+                fg="#0F172A",
+                font=ui_font,
+                relief=tk.FLAT,
+                padx=10,
+                pady=4,
+                cursor="hand2",
+            ).pack(side=tk.RIGHT)
+
+        tree_frame = tk.Frame(win, bg="#F8FAFC", padx=12, pady=8)
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+
+        cols = ("username", "role", "presence", "status")
+        tree = ttk.Treeview(tree_frame, columns=cols, show="headings", selectmode="browse")
+        tree.heading("username", text="Username")
+        tree.heading("role", text="Role")
+        tree.heading("presence", text="Presence")
+        tree.heading("status", text="Moderation Status")
+        tree.column("username", width=160)
+        tree.column("role", width=110, anchor="center")
+        tree.column("presence", width=110, anchor="center")
+        tree.column("status", width=360)
+
+        sb = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=tree.yview)
+        tree.configure(yscrollcommand=sb.set)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.staff_tree = tree
+        tree.bind("<<TreeviewSelect>>", self._on_staff_tree_select)
+
+        self._refresh_staff_tree()
+        self._request_accounts_list()
+
+    def _on_staff_tree_select(self, _event: tk.Event) -> None:
+        if self.staff_tree is None or not self.staff_tree.winfo_exists():
+            return
+        sel = self.staff_tree.selection()
+        if not sel:
+            return
+        uname = str(self.staff_tree.item(sel[0], "values")[0])
+        if self.staff_target_var is not None and uname.lower() != self.assigned_user.lower():
+            self.staff_target_var.set(uname)
+
+    def _request_accounts_list(self) -> None:
+        if self.connected and self.assigned_role in ("admin", "moderator"):
+            try:
+                self._send_tcp_json({"type": "list_accounts"})
+            except OSError:
+                pass
+
+    def _send_role_for_chosen_user(self, new_role: str) -> None:
+        target = self.staff_target_var.get().strip() if self.staff_target_var is not None else ""
+        if not target and self.staff_tree is not None and self.staff_tree.winfo_exists():
+            sel = self.staff_tree.selection()
+            if sel:
+                target = str(self.staff_tree.item(sel[0], "values")[0])
+        if not target:
+            if self.staff_feedback_var is not None:
+                self.staff_feedback_var.set("Please choose a user from the 'Choose User' dropdown or table first.")
+            return
+        self._send_direct_mod_action("set_role", target, new_role=new_role)
+
+    def _send_mod_action(self, action: str, new_role: str = "user") -> None:
+        target = ""
+        if self.staff_tree is not None and self.staff_tree.winfo_exists():
+            sel = self.staff_tree.selection()
+            if sel:
+                target = str(self.staff_tree.item(sel[0], "values")[0])
+        if not target and self.staff_target_var is not None:
+            target = self.staff_target_var.get().strip()
+        if not target:
+            if self.staff_feedback_var is not None:
+                self.staff_feedback_var.set("Please select a user row or choose a user first.")
+            return
+        self._send_direct_mod_action(action, target, new_role=new_role)
+
+    def _send_direct_mod_action(self, action: str, target: str, duration: float | None = None, new_role: str = "user") -> None:
+        if not self.connected:
+            return
+        if duration is None:
+            dur_label = self.staff_duration_var.get() if self.staff_duration_var is not None else "5 Minutes"
+            duration = _DURATION_MAP.get(dur_label, 300.0)
+        try:
+            self._send_tcp_json(
+                {
+                    "type": "mod_action",
+                    "action": action,
+                    "target": target,
+                    "duration": duration,
+                    "new_role": new_role,
+                }
+            )
+        except OSError as exc:
+            if self.staff_feedback_var is not None:
+                self.staff_feedback_var.set(f"Error sending action: {exc}")
+
+    def _quick_role_from_listbox(self, new_role: str) -> None:
+        sel = self.users_listbox.curselection()
+        if not sel:
+            messagebox.showinfo("Select User", "Please click a user in the Online Users list first.")
+            return
+        idx = sel[0]
+        if idx >= len(self.listbox_usernames):
+            return
+        target = self.listbox_usernames[idx]
+        if target.lower() == self.assigned_user.lower():
+            messagebox.showwarning("Invalid Target", "You cannot change your own role.")
+            return
+        self._send_direct_mod_action("set_role", target, new_role=new_role)
+
+    def _on_users_right_click(self, event: tk.Event) -> None:
+        if not self.connected or self.assigned_role not in ("admin", "moderator"):
+            return
+        idx = self.users_listbox.nearest(event.y)
+        if idx < 0 or idx >= len(self.listbox_usernames):
+            return
+        self.users_listbox.selection_clear(0, tk.END)
+        self.users_listbox.selection_set(idx)
+        target = self.listbox_usernames[idx]
+        if target.lower() == self.assigned_user.lower():
+            return
+
+        menu = tk.Menu(self.root, tearoff=0)
+        if self.assigned_role == "admin":
+            menu.add_command(
+                label=f"⭐ Give Moderator Role to {target}",
+                command=lambda t=target: self._send_direct_mod_action("set_role", t, new_role="moderator"),
+            )
+            menu.add_command(
+                label=f"👤 Remove Moderator Role from {target}",
+                command=lambda t=target: self._send_direct_mod_action("set_role", t, new_role="user"),
+            )
+            menu.add_separator()
+            menu.add_command(
+                label=f"🔇 Mute {target} (5m)",
+                command=lambda t=target: self._send_direct_mod_action("mute", t, duration=300.0),
+            )
+            menu.add_command(
+                label=f"🔊 Unmute {target}",
+                command=lambda t=target: self._send_direct_mod_action("unmute", t),
+            )
+            menu.add_command(
+                label=f"⏸ Suspend {target} (5m)",
+                command=lambda t=target: self._send_direct_mod_action("suspend", t, duration=300.0),
+            )
+            menu.add_command(
+                label=f"🚫 Ban {target}",
+                command=lambda t=target: self._send_direct_mod_action("ban", t),
+            )
+        else:
+            menu.add_command(
+                label=f"⏸ Suspend {target} (5m)",
+                command=lambda t=target: self._send_direct_mod_action("suspend", t, duration=300.0),
+            )
+            menu.add_command(
+                label=f"▶ Unsuspend {target}",
+                command=lambda t=target: self._send_direct_mod_action("unsuspend", t),
+            )
+
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _refresh_staff_tree(self) -> None:
+        if self.staff_tree is None or not self.staff_tree.winfo_exists():
+            return
+        selected_names = [self.staff_tree.item(i, "values")[0] for i in self.staff_tree.selection()]
+        for item in self.staff_tree.get_children():
+            self.staff_tree.delete(item)
+
+        now_server = time.time() + self.server_clock_offset
+        non_admin_names: list[str] = []
+        for acct in self.all_accounts:
+            uname = acct["username"]
+            role = acct["role"].upper()
+            if acct["role"] != "admin" and uname.lower() != self.assigned_user.lower():
+                non_admin_names.append(uname)
+            presence = "🟢 Online" if acct.get("online") else "⚪ Offline"
+            flags: list[str] = []
+            if acct.get("banned"):
+                flags.append("BANNED")
+            susp = float(acct.get("suspended_until", 0.0))
+            if susp > now_server:
+                flags.append(f"SUSPENDED ({format_remaining(susp - now_server)})")
+            muted = float(acct.get("muted_until", 0.0))
+            if muted > now_server:
+                flags.append(f"MUTED ({format_remaining(muted - now_server)})")
+            status_str = " | ".join(flags) if flags else "Active"
+
+            iid = self.staff_tree.insert("", tk.END, values=(uname, role, presence, status_str))
+            if uname in selected_names:
+                self.staff_tree.selection_set(iid)
+
+        if self.staff_user_combo is not None and self.staff_user_combo.winfo_exists():
+            self.staff_user_combo["values"] = non_admin_names
+            if self.staff_target_var is not None:
+                cur = self.staff_target_var.get()
+                if cur not in non_admin_names:
+                    self.staff_target_var.set(non_admin_names[0] if non_admin_names else "")
