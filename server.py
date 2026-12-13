@@ -22,6 +22,11 @@ _URL_RE = re.compile(r"https://[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _SHARED_WEB_KEY = "netlab2026"
 
 
+def dm_room_id(u1: str, u2: str) -> str:
+    a, b = sorted([u1.strip().lower(), u2.strip().lower()])
+    return f"dm:{a}:{b}"
+
+
 def get_lan_ip() -> str:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -57,6 +62,10 @@ class ChatServer:
         self.lock = threading.Lock()
         self.web_sessions: dict[str, dict[str, Any]] = {}
         self.web_lock = threading.Lock()
+        self.rooms_lock = threading.Lock()
+        self.groups: dict[str, dict[str, Any]] = {}
+        self.dm_pairs: dict[str, tuple[str, str]] = {}
+        self.room_history: dict[str, deque[dict[str, Any]]] = {"lab": deque(maxlen=120)}
         self.log_history: deque[str] = deque(maxlen=200)
         self.log_lock = threading.Lock()
         self.running = False
@@ -256,16 +265,23 @@ class ChatServer:
             return False
 
     def _to_web_event(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if payload.get("type") == "chat" and payload.get("enc"):
-            ok, plain = decrypt_message(str(payload.get("body", "")), _SHARED_WEB_KEY)
-            copy = dict(payload)
-            copy["enc"] = False
-            copy["body"] = plain if ok else str(payload.get("body", ""))
-            return copy
-        return dict(payload)
+        copy = dict(payload)
+        if copy.get("type") == "chat":
+            copy.setdefault("room", "lab")
+            if copy.get("enc"):
+                ok, plain = decrypt_message(str(copy.get("body", "")), _SHARED_WEB_KEY)
+                copy["enc"] = False
+                copy["body"] = plain if ok else str(copy.get("body", ""))
+        elif copy.get("type") == "system":
+            copy.setdefault("room", "lab")
+        return copy
 
     def _queue_web_broadcast(self, payload: dict[str, Any]) -> None:
         web_ev = self._to_web_event(payload)
+        if web_ev.get("type") in ("chat", "system"):
+            with self.rooms_lock:
+                hist = self.room_history.setdefault("lab", deque(maxlen=120))
+                hist.append(dict(web_ev))
         wire_ev: dict[str, Any] | None = None
         if payload.get("type") == "chat" and str(payload.get("body", "")).startswith("ENC$"):
             wire_ev = {
@@ -485,6 +501,7 @@ class ChatServer:
         if ok:
             self._log(f"[REGISTER] Created account '{req_user}' from {ip} (Web)")
             self._push_accounts_to_staff()
+            self._push_rooms_to_users()
         else:
             self._log(f"[REGISTER FAILED] '{req_user}' from {ip} (Web): {text}")
         return {"ok": ok, "message": text, "user": req_user}
@@ -577,14 +594,248 @@ class ChatServer:
                 self.web_sessions.pop(sid, None)
         return {"ok": True, "events": events}
 
-    def handle_web_chat(self, sid: str, text: str) -> dict[str, Any]:
+    def _push_rooms_to_users(self, target_keys: set[str] | None = None) -> None:
+        with self.web_lock:
+            for sess in self.web_sessions.values():
+                if sess.get("kicked"):
+                    continue
+                if target_keys is None or sess["user"].lower() in target_keys:
+                    sess["events"].append({"type": "rooms_updated"})
+
+    def _send_room_event(self, room_id: str, event: dict[str, Any], target_keys: set[str]) -> None:
+        with self.rooms_lock:
+            hist = self.room_history.setdefault(room_id, deque(maxlen=120))
+            hist.append(dict(event))
+        with self.web_lock:
+            for sess in self.web_sessions.values():
+                if not sess.get("kicked") and sess["user"].lower() in target_keys:
+                    sess["events"].append(dict(event))
+
+    def _account_display_map(self) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+        accounts = self.auth.list_accounts()
+        with self.lock:
+            online_names = {info["user"].lower() for info in self.clients.values()}
+        with self.web_lock:
+            for sess in self.web_sessions.values():
+                if not sess.get("kicked"):
+                    online_names.add(sess["user"].lower())
+        display_map: dict[str, str] = {}
+        acct_map: dict[str, dict[str, Any]] = {}
+        for a in accounts:
+            k = a["username"].lower()
+            a["online"] = k in online_names
+            display_map[k] = a["username"]
+            acct_map[k] = a
+        return display_map, acct_map
+
+    def handle_web_rooms(self, sid: str) -> tuple[int, dict[str, Any]]:
+        code, snap, err = self._require_web_session(sid, admin_only=False)
+        if code != 200 or snap is None:
+            return code, {"ok": False, "message": err}
+        self_key = snap["user"].lower()
+        display_map, acct_map = self._account_display_map()
+
+        users = [
+            {"username": a["username"], "role": a["role"], "online": a["online"]}
+            for k, a in acct_map.items()
+            if k != self_key
+        ]
+        users.sort(key=lambda u: (not u["online"], u["username"].lower()))
+
+        dms: list[dict[str, Any]] = []
+        groups: list[dict[str, Any]] = []
+        with self.rooms_lock:
+            for rid, (ka, kb) in self.dm_pairs.items():
+                if self_key in (ka, kb):
+                    peer_key = kb if self_key == ka else ka
+                    peer_name = display_map.get(peer_key, peer_key)
+                    peer_online = bool(acct_map.get(peer_key, {}).get("online", False))
+                    dms.append({"id": rid, "peer": peer_name, "online": peer_online})
+            for grp in self.groups.values():
+                if self_key in grp["members"]:
+                    member_names = sorted(
+                        [display_map.get(m, m) for m in grp["members"]],
+                        key=str.lower,
+                    )
+                    groups.append(
+                        {
+                            "id": grp["id"],
+                            "name": grp["name"],
+                            "creator": grp["creator"],
+                            "members": member_names,
+                            "member_count": len(member_names),
+                        }
+                    )
+
+        dms.sort(key=lambda d: d["peer"].lower())
+        groups.sort(key=lambda g: g["name"].lower())
+        return 200, {"ok": True, "users": users, "dms": dms, "groups": groups}
+
+    def handle_web_create_group(self, sid: str, name: str, members: list[str]) -> tuple[int, dict[str, Any]]:
+        code, snap, err = self._require_web_session(sid, admin_only=False)
+        if code != 200 or snap is None:
+            return code, {"ok": False, "message": err}
+        gname = (name or "").strip()
+        if len(gname) < 2 or len(gname) > 32:
+            return 400, {"ok": False, "message": "Group name must be 2-32 characters."}
+
+        display_map, _ = self._account_display_map()
+        member_keys: set[str] = {snap["user"].lower()}
+        for m in members or []:
+            mk = str(m).strip().lower()
+            if mk and mk in display_map:
+                member_keys.add(mk)
+
+        gid = f"grp:{secrets.token_hex(4)}"
+        now = time.time()
+        with self.rooms_lock:
+            self.groups[gid] = {
+                "id": gid,
+                "name": gname,
+                "creator": snap["user"],
+                "members": member_keys,
+                "created_at": now,
+            }
+            self.room_history[gid] = deque(maxlen=120)
+
+        sys_ev = {
+            "type": "system",
+            "room": gid,
+            "event": "group",
+            "text": f"{snap['user']} created group '{gname}'",
+            "ts": time.strftime("%H:%M:%S"),
+        }
+        self._send_room_event(gid, sys_ev, member_keys)
+        self._push_rooms_to_users(member_keys)
+        self._log(f"[GROUP] {snap['user']} created '{gname}' ({gid}) with {len(member_keys)} member(s)")
+        return 200, {
+            "ok": True,
+            "message": f"Group '{gname}' created.",
+            "group": {
+                "id": gid,
+                "name": gname,
+                "creator": snap["user"],
+                "members": sorted([display_map.get(m, m) for m in member_keys], key=str.lower),
+                "member_count": len(member_keys),
+            },
+        }
+
+    def handle_web_group_add(self, sid: str, room_id: str, target_user: str) -> tuple[int, dict[str, Any]]:
+        code, snap, err = self._require_web_session(sid, admin_only=False)
+        if code != 200 or snap is None:
+            return code, {"ok": False, "message": err}
+        rid = (room_id or "").strip()
+        target_key = (target_user or "").strip().lower()
+        display_map, _ = self._account_display_map()
+        if target_key not in display_map:
+            return 404, {"ok": False, "message": "User not found."}
+
+        caller_key = snap["user"].lower()
+        with self.rooms_lock:
+            grp = self.groups.get(rid)
+            if grp is None:
+                return 404, {"ok": False, "message": "Group not found."}
+            if caller_key not in grp["members"]:
+                return 403, {"ok": False, "message": "You are not a member of this group."}
+            if target_key in grp["members"]:
+                return 400, {"ok": False, "message": f"{display_map[target_key]} is already in this group."}
+            grp["members"].add(target_key)
+            notify_keys = set(grp["members"])
+            gname = grp["name"]
+
+        target_display = display_map[target_key]
+        sys_ev = {
+            "type": "system",
+            "room": rid,
+            "event": "group",
+            "text": f"{snap['user']} added {target_display} to the group",
+            "ts": time.strftime("%H:%M:%S"),
+        }
+        self._send_room_event(rid, sys_ev, notify_keys)
+        self._push_rooms_to_users(notify_keys)
+        self._log(f"[GROUP] {snap['user']} added {target_display} to '{gname}'")
+        return 200, {"ok": True, "message": f"Added {target_display} to {gname}."}
+
+    def handle_web_group_leave(self, sid: str, room_id: str) -> tuple[int, dict[str, Any]]:
+        code, snap, err = self._require_web_session(sid, admin_only=False)
+        if code != 200 or snap is None:
+            return code, {"ok": False, "message": err}
+        rid = (room_id or "").strip()
+        caller_key = snap["user"].lower()
+        remaining_keys: set[str] = set()
+        gname = ""
+        with self.rooms_lock:
+            grp = self.groups.get(rid)
+            if grp is None:
+                return 404, {"ok": False, "message": "Group not found."}
+            if caller_key not in grp["members"]:
+                return 403, {"ok": False, "message": "You are not a member of this group."}
+            gname = grp["name"]
+            grp["members"].discard(caller_key)
+            remaining_keys = set(grp["members"])
+            if not remaining_keys:
+                self.groups.pop(rid, None)
+                self.room_history.pop(rid, None)
+
+        if remaining_keys:
+            sys_ev = {
+                "type": "system",
+                "room": rid,
+                "event": "group",
+                "text": f"{snap['user']} left the group",
+                "ts": time.strftime("%H:%M:%S"),
+            }
+            self._send_room_event(rid, sys_ev, remaining_keys)
+        self._push_rooms_to_users(remaining_keys | {caller_key})
+        self._log(f"[GROUP] {snap['user']} left '{gname}'")
+        return 200, {"ok": True, "message": f"Left {gname}."}
+
+    def handle_web_room_messages(self, sid: str, room_id: str) -> tuple[int, dict[str, Any]]:
+        code, snap, err = self._require_web_session(sid, admin_only=False)
+        if code != 200 or snap is None:
+            return code, {"ok": False, "message": err}
+        rid = (room_id or "lab").strip()
+        caller_key = snap["user"].lower()
+
+        if rid == "lab":
+            with self.rooms_lock:
+                msgs = list(self.room_history.get("lab", []))
+            return 200, {"ok": True, "room": "lab", "messages": msgs}
+
+        if rid.startswith("dm:"):
+            parts = rid.split(":")
+            if len(parts) != 3 or not parts[1] or not parts[2] or parts[1] == parts[2]:
+                return 400, {"ok": False, "message": "Invalid DM room."}
+            if caller_key not in (parts[1], parts[2]):
+                return 403, {"ok": False, "message": "Access denied to private messages."}
+            display_map, _ = self._account_display_map()
+            if parts[1] not in display_map or parts[2] not in display_map:
+                return 404, {"ok": False, "message": "DM recipient not found."}
+            canon_rid = dm_room_id(parts[1], parts[2])
+            with self.rooms_lock:
+                msgs = list(self.room_history.get(canon_rid, []))
+            return 200, {"ok": True, "room": canon_rid, "messages": msgs}
+
+        if rid.startswith("grp:"):
+            with self.rooms_lock:
+                grp = self.groups.get(rid)
+                if grp is None:
+                    return 404, {"ok": False, "message": "Group not found."}
+                if caller_key not in grp["members"]:
+                    return 403, {"ok": False, "message": "You are not a member of this group."}
+                msgs = list(self.room_history.get(rid, []))
+            return 200, {"ok": True, "room": rid, "messages": msgs}
+
+        return 400, {"ok": False, "message": "Unknown room."}
+
+    def handle_web_chat(self, sid: str, text: str, room: str = "lab") -> tuple[int, dict[str, Any]]:
         msg_text = (text or "").strip()
         if not msg_text:
-            return {"ok": False, "message": "Empty message."}
+            return 400, {"ok": False, "message": "Empty message."}
         with self.web_lock:
             sess = self.web_sessions.get(sid)
             if sess is None or sess.get("kicked"):
-                return {"ok": False, "message": "Session expired."}
+                return 401, {"ok": False, "message": "Session expired."}
             sess["last_seen"] = time.time()
             sender = sess["user"]
             role = sess["role"]
@@ -592,25 +843,87 @@ class ChatServer:
         is_muted, rem = self.auth.check_muted(sender)
         if is_muted:
             self._log(f"[WEB BLOCKED] Muted user {sender} attempted to send chat")
-            return {
+            return 403, {
                 "ok": False,
                 "message": f"You are muted ({format_remaining(rem)} remaining) and cannot send messages.",
             }
 
-        enc_body = encrypt_message(msg_text, _SHARED_WEB_KEY)
-        payload = {
-            "type": "chat",
-            "proto": "TCP",
-            "sender": sender,
-            "role": role,
-            "enc": True,
-            "body": enc_body,
-            "seq": 0,
-            "ts": time.strftime("%H:%M:%S"),
-        }
-        self._broadcast_all(payload)
-        self._log(f"[WEB CHAT] {sender} len={len(msg_text)}")
-        return {"ok": True}
+        rid = (room or "lab").strip()
+        caller_key = sender.lower()
+        ts = time.strftime("%H:%M:%S")
+
+        if rid == "lab":
+            enc_body = encrypt_message(msg_text, _SHARED_WEB_KEY)
+            payload = {
+                "type": "chat",
+                "room": "lab",
+                "proto": "TCP",
+                "sender": sender,
+                "role": role,
+                "enc": True,
+                "body": enc_body,
+                "seq": 0,
+                "ts": ts,
+            }
+            self._broadcast_all(payload)
+            self._log(f"[WEB CHAT] {sender} len={len(msg_text)}")
+            return 200, {"ok": True}
+
+        if rid.startswith("dm:"):
+            parts = rid.split(":")
+            if len(parts) != 3 or not parts[1] or not parts[2] or parts[1] == parts[2]:
+                return 400, {"ok": False, "message": "Invalid DM room."}
+            if caller_key not in (parts[1], parts[2]):
+                return 403, {"ok": False, "message": "Access denied to private DM."}
+            display_map, _ = self._account_display_map()
+            if parts[1] not in display_map or parts[2] not in display_map:
+                return 404, {"ok": False, "message": "Recipient account not found."}
+            canon_rid = dm_room_id(parts[1], parts[2])
+            a_key, b_key = sorted([parts[1], parts[2]])
+            with self.rooms_lock:
+                is_new_dm = canon_rid not in self.dm_pairs
+                self.dm_pairs[canon_rid] = (a_key, b_key)
+            ev = {
+                "type": "chat",
+                "room": canon_rid,
+                "proto": "DM",
+                "sender": sender,
+                "role": role,
+                "enc": False,
+                "body": msg_text,
+                "ts": ts,
+            }
+            self._send_room_event(canon_rid, ev, {a_key, b_key})
+            if is_new_dm:
+                self._push_rooms_to_users({a_key, b_key})
+            peer_key = b_key if caller_key == a_key else a_key
+            self._log(f"[WEB DM] {sender} -> {display_map[peer_key]} len={len(msg_text)}")
+            return 200, {"ok": True, "room": canon_rid}
+
+        if rid.startswith("grp:"):
+            with self.rooms_lock:
+                grp = self.groups.get(rid)
+                if grp is None:
+                    return 404, {"ok": False, "message": "Group not found."}
+                if caller_key not in grp["members"]:
+                    return 403, {"ok": False, "message": "You are not a member of this group."}
+                target_keys = set(grp["members"])
+                gname = grp["name"]
+            ev = {
+                "type": "chat",
+                "room": rid,
+                "proto": "GROUP",
+                "sender": sender,
+                "role": role,
+                "enc": False,
+                "body": msg_text,
+                "ts": ts,
+            }
+            self._send_room_event(rid, ev, target_keys)
+            self._log(f"[WEB GROUP] {sender} -> '{gname}' len={len(msg_text)}")
+            return 200, {"ok": True, "room": rid}
+
+        return 400, {"ok": False, "message": "Unknown room."}
 
     def handle_web_accounts(self, sid: str) -> dict[str, Any]:
         with self.web_lock:
@@ -798,6 +1111,7 @@ class ChatServer:
                         if ok:
                             self._log(f"[REGISTER] Created account '{req_user}' from {addr[0]}")
                             self._push_accounts_to_staff()
+                            self._push_rooms_to_users()
                         else:
                             self._log(f"[REGISTER FAILED] '{req_user}' from {addr[0]}: {text}")
 

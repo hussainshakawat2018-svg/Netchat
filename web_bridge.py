@@ -86,6 +86,13 @@ class WebBridge:
                 elif parsed.path == "/api/urls":
                     code, payload = bridge.chat_server.handle_web_urls(sid)
                     self._send_json(code, payload)
+                elif parsed.path == "/api/rooms":
+                    code, payload = bridge.chat_server.handle_web_rooms(sid)
+                    self._send_json(code, payload)
+                elif parsed.path == "/api/room/messages":
+                    room_id = qs.get("room", ["lab"])[0]
+                    code, payload = bridge.chat_server.handle_web_room_messages(sid, room_id)
+                    self._send_json(code, payload)
                 else:
                     self._send_json(404, {"ok": False, "message": "Not found."})
 
@@ -112,11 +119,34 @@ class WebBridge:
                     res = bridge.chat_server.handle_web_logout(str(data.get("sid", "")))
                     self._send_json(200, res)
                 elif parsed.path == "/api/chat":
-                    res = bridge.chat_server.handle_web_chat(
+                    code, res = bridge.chat_server.handle_web_chat(
                         str(data.get("sid", "")),
                         str(data.get("text", "")),
+                        str(data.get("room", "lab") or "lab"),
                     )
-                    self._send_json(200, res)
+                    self._send_json(code, res)
+                elif parsed.path == "/api/groups":
+                    raw_members = data.get("members", [])
+                    members = [str(m) for m in raw_members] if isinstance(raw_members, list) else []
+                    code, res = bridge.chat_server.handle_web_create_group(
+                        str(data.get("sid", "")),
+                        str(data.get("name", "")),
+                        members,
+                    )
+                    self._send_json(code, res)
+                elif parsed.path == "/api/groups/add":
+                    code, res = bridge.chat_server.handle_web_group_add(
+                        str(data.get("sid", "")),
+                        str(data.get("room", "")),
+                        str(data.get("user", "")),
+                    )
+                    self._send_json(code, res)
+                elif parsed.path == "/api/groups/leave":
+                    code, res = bridge.chat_server.handle_web_group_leave(
+                        str(data.get("sid", "")),
+                        str(data.get("room", "")),
+                    )
+                    self._send_json(code, res)
                 elif parsed.path == "/api/mod":
                     res = bridge.chat_server.handle_web_mod(
                         str(data.get("sid", "")),
