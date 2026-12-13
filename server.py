@@ -167,3 +167,216 @@ class ChatServer:
                 break
             t = threading.Thread(target=self._handle_tcp_client, args=(conn, addr), daemon=True)
             t.start()
+
+    def _handle_tcp_client(self, conn: socket.socket, addr: tuple[str, int]) -> None:
+        buffer = b""
+        try:
+            while self.running:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                buffer += chunk
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        msg = json.loads(line.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        continue
+
+                    mtype = msg.get("type")
+
+                    if mtype == "register":
+                        ok, text = self.auth.register_user(
+                            str(msg.get("user", "")),
+                            str(msg.get("password", "")),
+                            role="user",
+                        )
+                        self._send_tcp(
+                            conn,
+                            {
+                                "type": "register_result",
+                                "ok": ok,
+                                "message": text,
+                                "user": str(msg.get("user", "")).strip(),
+                            },
+                        )
+                        if ok:
+                            self._push_accounts_to_staff()
+
+                    elif mtype == "login":
+                        ok, text, acct = self.auth.authenticate(
+                            str(msg.get("user", "")),
+                            str(msg.get("password", "")),
+                        )
+                        if not ok or acct is None:
+                            self._send_tcp(conn, {"type": "auth_error", "message": text})
+                            continue
+
+                        canonical_user = acct["username"]
+                        old_sock = self._find_client_sock(canonical_user)
+                        if old_sock is not None and old_sock is not conn:
+                            self._kick_user_socket(old_sock, "Logged in from another window.")
+
+                        udp_token = secrets.token_hex(16)
+                        with self.lock:
+                            self.clients[conn] = {
+                                "user": canonical_user,
+                                "role": acct["role"],
+                                "joined_at": time.time(),
+                                "tcp_addr": addr,
+                                "udp_addr": None,
+                                "udp_token": udp_token,
+                            }
+
+                        self._send_tcp(
+                            conn,
+                            {
+                                "type": "welcome",
+                                "user": canonical_user,
+                                "role": acct["role"],
+                                "udp_token": udp_token,
+                                "server_time": time.time(),
+                                "udp_port": self.udp_port,
+                            },
+                        )
+                        self._broadcast_tcp(self._presence_payload())
+                        self._broadcast_tcp(
+                            {
+                                "type": "system",
+                                "event": "join",
+                                "user": canonical_user,
+                                "text": f"{canonical_user} [{acct['role'].upper()}] joined the chat",
+                                "ts": time.strftime("%H:%M:%S"),
+                            }
+                        )
+                        self._push_accounts_to_staff()
+                        print(f"[TCP LOGIN] {canonical_user} ({acct['role']}) from {addr}")
+
+                    elif mtype == "chat":
+                        with self.lock:
+                            cinfo = self.clients.get(conn)
+                        if cinfo is None:
+                            self._send_tcp(conn, {"type": "auth_error", "message": "Authentication required."})
+                            continue
+
+                        sender = cinfo["user"]
+                        role = cinfo["role"]
+                        is_muted, rem = self.auth.check_muted(sender)
+                        if is_muted:
+                            self._send_tcp(
+                                conn,
+                                {
+                                    "type": "mod_notice",
+                                    "text": f"🔇 You are muted ({format_remaining(rem)} remaining) and cannot send messages.",
+                                },
+                            )
+                            continue
+
+                        self._broadcast_tcp(
+                            {
+                                "type": "chat",
+                                "proto": "TCP",
+                                "sender": sender,
+                                "role": role,
+                                "enc": bool(msg.get("enc")),
+                                "body": msg.get("body", ""),
+                                "seq": msg.get("seq"),
+                                "ts": time.strftime("%H:%M:%S"),
+                            }
+                        )
+
+                    elif mtype == "list_accounts":
+                        with self.lock:
+                            cinfo = self.clients.get(conn)
+                        if cinfo is None or cinfo.get("role") not in ("admin", "moderator"):
+                            self._send_tcp(
+                                conn,
+                                {"type": "mod_result", "ok": False, "message": "Permission denied."},
+                            )
+                            continue
+                        self._send_tcp(conn, self._accounts_list_payload())
+
+                    elif mtype == "mod_action":
+                        with self.lock:
+                            cinfo = self.clients.get(conn)
+                        if cinfo is None:
+                            self._send_tcp(conn, {"type": "mod_result", "ok": False, "message": "Not logged in."})
+                            continue
+
+                        actor = cinfo["user"]
+                        target = str(msg.get("target", ""))
+                        action = str(msg.get("action", ""))
+                        duration_sec = float(msg.get("duration", 300.0) or 300.0)
+                        new_role = str(msg.get("new_role", "user"))
+
+                        ok, result_msg, updated = self.auth.apply_moderation(
+                            actor, target, action, duration_sec, new_role
+                        )
+                        self._send_tcp(conn, {"type": "mod_result", "ok": ok, "message": result_msg})
+
+                        if ok and updated is not None:
+                            self._broadcast_tcp(
+                                {
+                                    "type": "system",
+                                    "event": "mod",
+                                    "text": f"🛡️ [MODERATION] {result_msg}",
+                                    "ts": time.strftime("%H:%M:%S"),
+                                }
+                            )
+                            target_name = updated["username"]
+                            target_sock = self._find_client_sock(target_name)
+
+                            if action in ("ban", "suspend") and target_sock is not None:
+                                self._kick_user_socket(target_sock, result_msg)
+                            elif action in ("mute", "unmute"):
+                                if target_sock is not None:
+                                    self._send_tcp(conn if target_sock is conn else target_sock, {"type": "mod_notice", "text": f"🛡️ {result_msg}"})
+                                self._broadcast_tcp(self._presence_payload())
+                            elif action == "set_role":
+                                if target_sock is not None:
+                                    with self.lock:
+                                        if target_sock in self.clients:
+                                            self.clients[target_sock]["role"] = updated["role"]
+                                    self._send_tcp(
+                                        target_sock,
+                                        {"type": "role_updated", "role": updated["role"], "message": result_msg},
+                                    )
+                                self._broadcast_tcp(self._presence_payload())
+
+                            self._push_accounts_to_staff()
+
+                    elif mtype == "leave":
+                        return
+        except OSError:
+            pass
+        finally:
+            self._remove_tcp_client(conn)
+
+    def _remove_tcp_client(self, conn: socket.socket) -> None:
+        removed_user: str | None = None
+        with self.lock:
+            info = self.clients.pop(conn, None)
+            if info is not None:
+                removed_user = info["user"]
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+        if removed_user is not None:
+            print(f"[TCP LEAVE] {removed_user}")
+            if self.running:
+                self._broadcast_tcp(self._presence_payload())
+                self._broadcast_tcp(
+                    {
+                        "type": "system",
+                        "event": "leave",
+                        "user": removed_user,
+                        "text": f"{removed_user} went offline",
+                        "ts": time.strftime("%H:%M:%S"),
+                    }
+                )
+                self._push_accounts_to_staff()
