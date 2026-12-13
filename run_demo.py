@@ -29,28 +29,17 @@ def main() -> None:
         server_proc.terminate()
         sys.exit(1)
 
-    c_admin = subprocess.Popen(
-        [py, str(BASE_DIR / "client.py"), "--user", "admin", "--password", "admin123", "--autoconnect"],
-        cwd=str(BASE_DIR),
-    )
+    c1 = subprocess.Popen([py, str(BASE_DIR / "client.py")], cwd=str(BASE_DIR))
     time.sleep(0.3)
-    c_alice = subprocess.Popen(
-        [py, str(BASE_DIR / "client.py"), "--user", "alice", "--password", "alice123", "--autoconnect"],
-        cwd=str(BASE_DIR),
-    )
-    time.sleep(0.3)
-    c_bob = subprocess.Popen(
-        [py, str(BASE_DIR / "client.py"), "--user", "bob", "--password", "bob123", "--autoconnect"],
-        cwd=str(BASE_DIR),
-    )
+    c2 = subprocess.Popen([py, str(BASE_DIR / "client.py")], cwd=str(BASE_DIR))
 
     try:
-        for proc in (c_admin, c_alice, c_bob):
+        for proc in (c1, c2):
             proc.wait()
     except KeyboardInterrupt:
         pass
     finally:
-        for p in (c_admin, c_alice, c_bob, server_proc):
+        for p in (c1, c2, server_proc):
             if p.poll() is None:
                 p.terminate()
 

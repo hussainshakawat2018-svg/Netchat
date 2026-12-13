@@ -16,13 +16,10 @@ Built purely with the **Python 3 Standard Library (`socket`, `threading`, `tkint
 3. **Online / Offline Status + Live Uptime Timer:**
    - The **👥 Online Users** sidebar lists every connected user with their role badge, mute status, and live online duration (`01m 25s`), updating every second.
    - Join, leave, and moderation events broadcast real-time system announcements in the chat feed.
-4. **User Account Creation & Password Authentication:**
-   - Click **Create Account** to open the **Create User Account** window and register a new account with username and password (stored securely in `users_db.json` using PBKDF2-HMAC-SHA256 salted hashes).
-   - **Default Accounts:**
-     - `admin` / `admin123` (`ADMIN`)
-     - `mod` / `mod123` (`MODERATOR`)
-     - `alice` / `alice123` (`USER`)
-     - `bob` / `bob123` (`USER`)
+4. **Dedicated Login Window & Separate Account Creation Window:**
+   - Launching the client opens a **Login Window** for both Users and Admin (`Main Chat Window` opens only after authentication).
+   - Only the default **Admin** account exists initially (`admin` / `admin123`)—no pre-created users exist.
+   - Users without an account click **Create New Account** on the Login Window to open a separate **Create User Account** window, register with username and password (stored securely in `users_db.json` using PBKDF2-HMAC-SHA256 salted hashes), and return to the Login Window to sign in.
 5. **Admin Panel & Moderator Role (RBAC):**
    - **Admin (`🛡️ Admin Panel`)**: Can **Ban / Unban**, **Mute / Unmute**, **Suspend / Unsuspend** (with selectable duration), and **Give / Remove the Moderator Role** for any chosen user:
      - In **Admin Panel**, pick any user from the **Choose User** dropdown or click a row in the table and click **⭐ Give Moderator Role** (or **👤 Remove Moderator Role**).
@@ -40,7 +37,7 @@ Double-click `start_demo.bat` or run:
 ```powershell
 python run_demo.py
 ```
-This automatically starts `server.py` and opens three connected GUI clients (`admin`, `alice`, and `bob`) so you can immediately test choosing `alice` or `bob` as Admin and granting them the Moderator role live.
+This automatically starts `server.py` and opens two Login Windows: sign in as `admin` (`admin123`) in one window, and click **Create New Account** in the second window to create a new user account, sign in, and test granting the Moderator role live.
 
 ### Across Two Computers on a LAN
 1. **On the server PC:**
@@ -52,7 +49,7 @@ This automatically starts `server.py` and opens three connected GUI clients (`ad
    ```powershell
    python client.py
    ```
-   Enter the server's IP in the `Server` field and log in (or click **Create Account**).
+   Enter the server's IP in the Login Window's `Server IP` field and sign in (or click **Create New Account**).
 
 ### Wireshark Filter (For Lab Demo)
 Select the **Adapter for loopback traffic capture** (single PC) or Wi-Fi/Ethernet (LAN) and apply the display filter:

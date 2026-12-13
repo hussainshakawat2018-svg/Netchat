@@ -135,6 +135,11 @@ def test_auth_moderation_and_protocols() -> None:
         c_charlie = DummyClient("127.0.0.1", srv.tcp_port, srv.udp_port)
         c_dave = DummyClient("127.0.0.1", srv.tcp_port, srv.udp_port)
         try:
+            initial_accounts = [a["username"] for a in srv.auth.list_accounts()]
+            assert initial_accounts == ["admin"], f"Expected only ['admin'], got {initial_accounts}"
+
+            res_m = c_reg.register("mod", "mod123")
+            assert res_m["ok"] is True
             res_c = c_reg.register("charlie", "pass123")
             assert res_c["ok"] is True
             res_dup = c_reg.register("Charlie", "pass123")
@@ -150,12 +155,19 @@ def test_auth_moderation_and_protocols() -> None:
             w_charlie = c_charlie.login("charlie", "pass123")
             w_dave = c_dave.login("dave", "dave123")
             assert w_admin["role"] == "admin"
-            assert w_mod["role"] == "moderator"
+            assert w_mod["role"] == "user"
             assert w_charlie["role"] == "user"
             assert w_dave["role"] == "user"
 
             c_admin.drain_tcp(0.2)
             c_mod.drain_tcp(0.2)
+            c_charlie.drain_tcp(0.2)
+            c_dave.drain_tcp(0.2)
+
+            c_admin.send_tcp({"type": "mod_action", "action": "set_role", "target": "mod", "new_role": "moderator"})
+            promote_mod = [m for m in c_admin.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert promote_mod["ok"] is True
+            assert any(m.get("role") == "moderator" for m in c_mod.recv_tcp_until(lambda _a, m: m.get("type") == "role_updated"))
             c_charlie.drain_tcp(0.2)
             c_dave.drain_tcp(0.2)
 
