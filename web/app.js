@@ -31,10 +31,12 @@
     dms: [],
     groups: [],
     roomReadBy: {},
+    renderedMsgIds: new Set(),
     allLogs: [],
     selectedPerson: "",
     pendingBanTarget: "",
     pollTimer: null,
+    pollInFlight: false,
     uiTimer: null,
     serverOffset: 0,
     burstRun: 0,
@@ -401,7 +403,15 @@
           cache: "no-store"
         };
     const resp = await fetch(path, opts);
-    const data = await resp.json();
+    let data;
+    try {
+      data = await resp.json();
+    } catch (_e) {
+      data = { ok: false, message: "Server connection error." };
+    }
+    if (!data || typeof data !== "object") {
+      data = { ok: false, message: "Server connection error." };
+    }
     data._httpStatus = resp.status;
     return data;
   }
@@ -430,6 +440,7 @@
   }
 
   function clearMessagesPane() {
+    state.renderedMsgIds.clear();
     el.msgList.textContent = "";
     const spacer = document.createElement("div");
     spacer.className = "msg-spacer";
@@ -437,11 +448,16 @@
   }
 
   function appendChatBubble(sender, role, text, mine, animate, msgId) {
+    const numId = Number(msgId || 0);
+    if (numId > 0) {
+      if (state.renderedMsgIds.has(numId)) return;
+      state.renderedMsgIds.add(numId);
+    }
     const stick = isNearBottom(el.msgList);
     const item = document.createElement("div");
     item.className = "msg-item " + (mine ? "mine" : "other") + (animate ? " in" : "");
-    if (mine && msgId) {
-      item.dataset.msgId = String(msgId);
+    if (mine && numId > 0) {
+      item.dataset.msgId = String(numId);
     }
 
     const who = document.createElement("div");
@@ -499,7 +515,12 @@
     }
   }
 
-  function appendSystemPill(text, isWarn, animate) {
+  function appendSystemPill(text, isWarn, animate, msgId) {
+    const numId = Number(msgId || 0);
+    if (numId > 0) {
+      if (state.renderedMsgIds.has(numId)) return;
+      state.renderedMsgIds.add(numId);
+    }
     const stick = isNearBottom(el.msgList);
     const pill = document.createElement("div");
     pill.className = "sys-pill" + (animate ? " in" : "") + (isWarn ? " warn" : "");
@@ -746,7 +767,7 @@
         const mine = ev.sender.toLowerCase() === state.user.toLowerCase();
         appendChatBubble(ev.sender, ev.role, ev.body, mine, false, ev.id);
       } else if (ev.type === "system") {
-        appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", false);
+        appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", false, ev.id);
       }
     }
     renderSeenIndicator();
@@ -1015,10 +1036,29 @@
     }
     if (state.activeSheet === "group") {
       if (!state.groups.some((g) => g.id === state.activeRoom)) {
-        closeSheet(false);
-        await switchRoom("lab");
+        closeSheet(false, true);
       } else {
         renderGroupInfoSheet();
+      }
+    }
+    let activeMissing = false;
+    if (state.activeRoom.startsWith("grp:")) {
+      activeMissing = !state.groups.some((g) => g.id === state.activeRoom);
+    } else if (state.activeRoom.startsWith("dm:")) {
+      const parts = state.activeRoom.split(":");
+      const selfLower = state.user.trim().toLowerCase();
+      const peerKey = parts[1] === selfLower ? parts[2] : parts[1];
+      activeMissing = !state.allUsers.some((u) => u.username.toLowerCase() === peerKey);
+    }
+    if (activeMissing) {
+      state.activeRoom = "lab";
+      if (isDesktop()) {
+        await switchRoom("lab");
+      } else if (state.inConversation) {
+        closeConversation(false);
+      } else {
+        saveStoredNav();
+        renderChatList();
       }
     }
   }
@@ -1467,7 +1507,8 @@
   }
 
   async function pollOnce() {
-    if (!state.sid) return;
+    if (!state.sid || state.pollInFlight) return;
+    state.pollInFlight = true;
     try {
       const res = await api(`/api/poll?sid=${encodeURIComponent(state.sid)}`);
       if (!res.ok) {
@@ -1513,7 +1554,7 @@
             evRoom === state.activeRoom &&
             (isDesktop() || state.inConversation);
           if (viewingRoom) {
-            appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", true);
+            appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", true, ev.id);
           }
           needRoomsRefresh = true;
         } else if (ev.type === "mod_notice") {
@@ -1541,6 +1582,13 @@
             el.publicUrlBtn.textContent = "Public link active";
             el.publicUrlBtn.disabled = true;
             setStatus(el.urlStatus, `Public link ready: ${ev.public_url}`, "ok");
+          } else if (state.publicUrlActive) {
+            state.publicUrlActive = false;
+            el.consolePublicUrlText.textContent = "";
+            el.consolePublicUrlText.classList.add("hidden");
+            el.publicUrlBtn.textContent = "Create public link";
+            el.publicUrlBtn.disabled = false;
+            setStatus(el.urlStatus, "Public link disconnected. Click to create a new link.", "muted");
           }
         } else if (ev.type === "kicked") {
           resetToAuth(`Disconnected: ${ev.reason || "Removed by moderation."}`, true);
@@ -1550,13 +1598,14 @@
       if (needRoomsRefresh) {
         refreshRooms();
       }
+      el.connBadge.textContent = "Connected";
+      el.connBadge.className = "ok-text";
     } catch (_err) {
       el.connBadge.textContent = "Reconnecting...";
       el.connBadge.className = "err-text";
-      return;
+    } finally {
+      state.pollInFlight = false;
     }
-    el.connBadge.textContent = "Connected";
-    el.connBadge.className = "ok-text";
   }
 
   async function enterSession(sessionData, initialRoom, initialView, initialInChat, initialConsoleTab) {
@@ -2020,6 +2069,23 @@
       }
     } catch (_err) {}
     el.authScreen.classList.remove("hidden");
+  }
+
+  function syncVisualViewport() {
+    if (!window.visualViewport) return;
+    const h = Math.round(window.visualViewport.height);
+    if (h > 200) {
+      document.documentElement.style.setProperty("--vvh", `${h}px`);
+    }
+    if (document.activeElement === el.chatInput && el.msgList) {
+      el.msgList.scrollTop = el.msgList.scrollHeight;
+    }
+  }
+
+  if (window.visualViewport) {
+    syncVisualViewport();
+    window.visualViewport.addEventListener("resize", syncVisualViewport);
+    window.visualViewport.addEventListener("scroll", syncVisualViewport);
   }
 
   initThemeControls();

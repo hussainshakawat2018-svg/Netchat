@@ -58,15 +58,18 @@ class WebBridge:
                 extra_headers: dict[str, str] | None = None,
             ) -> None:
                 raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
-                if extra_headers:
-                    for hk, hv in extra_headers.items():
-                        self.send_header(hk, hv)
-                self.end_headers()
-                self.wfile.write(raw)
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.send_header("Cache-Control", "no-store")
+                    if extra_headers:
+                        for hk, hv in extra_headers.items():
+                            self.send_header(hk, hv)
+                    self.end_headers()
+                    self.wfile.write(raw)
+                except OSError:
+                    pass
 
             def _read_json(self) -> dict[str, Any]:
                 length = int(self.headers.get("Content-Length", "0") or "0")
@@ -89,26 +92,28 @@ class WebBridge:
                         self._send_json(404, {"ok": False, "message": "Static asset missing."})
                         return
                     body = target.read_bytes()
-                    self.send_response(200)
-                    self.send_header("Content-Type", ctype)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                    self.wfile.write(body)
+                    try:
+                        self.send_response(200)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(body)
+                    except OSError:
+                        pass
                     return
 
                 qs = parse_qs(parsed.query)
-                sid = qs.get("sid", [""])[0]
+                sid = qs.get("sid", [""])[0] or self._get_cookie_sid()
 
                 if parsed.path == "/api/poll":
                     self._send_json(200, bridge.chat_server.handle_web_poll(sid))
                 elif parsed.path == "/api/session":
-                    effective_sid = sid or self._get_cookie_sid()
-                    code, payload = bridge.chat_server.handle_web_session(effective_sid)
+                    code, payload = bridge.chat_server.handle_web_session(sid)
                     hdrs = None
-                    if code == 200 and effective_sid:
+                    if code == 200 and sid:
                         hdrs = {
-                            "Set-Cookie": f"netchat_sid={effective_sid}; Path=/; SameSite=Lax; Max-Age=86400"
+                            "Set-Cookie": f"netchat_sid={sid}; Path=/; SameSite=Lax; Max-Age=86400"
                         }
                     self._send_json(code, payload, hdrs)
                 elif parsed.path == "/api/accounts":
@@ -130,6 +135,7 @@ class WebBridge:
                 parsed = urlparse(self.path)
                 data = self._read_json()
                 ip = self.client_address[0]
+                req_sid = str(data.get("sid", "")) or self._get_cookie_sid()
 
                 if parsed.path == "/api/register":
                     res = bridge.chat_server.handle_web_register(
@@ -151,24 +157,22 @@ class WebBridge:
                         }
                     self._send_json(200, res, hdrs)
                 elif parsed.path == "/api/logout":
-                    logout_sid = str(data.get("sid", "")) or self._get_cookie_sid()
-                    res = bridge.chat_server.handle_web_logout(logout_sid)
+                    res = bridge.chat_server.handle_web_logout(req_sid)
                     self._send_json(
                         200,
                         res,
                         {"Set-Cookie": "netchat_sid=; Path=/; SameSite=Lax; Max-Age=0"},
                     )
                 elif parsed.path == "/api/room/read":
-                    sid = str(data.get("sid", "")) or self._get_cookie_sid()
                     code, res = bridge.chat_server.handle_web_room_read(
-                        sid,
+                        req_sid,
                         str(data.get("room", "lab") or "lab"),
                         data.get("last_id"),
                     )
                     self._send_json(code, res)
                 elif parsed.path == "/api/chat":
                     code, res = bridge.chat_server.handle_web_chat(
-                        str(data.get("sid", "")),
+                        req_sid,
                         str(data.get("text", "")),
                         str(data.get("room", "lab") or "lab"),
                     )
@@ -177,46 +181,50 @@ class WebBridge:
                     raw_members = data.get("members", [])
                     members = [str(m) for m in raw_members] if isinstance(raw_members, list) else []
                     code, res = bridge.chat_server.handle_web_create_group(
-                        str(data.get("sid", "")),
+                        req_sid,
                         str(data.get("name", "")),
                         members,
                     )
                     self._send_json(code, res)
                 elif parsed.path == "/api/groups/add":
                     code, res = bridge.chat_server.handle_web_group_add(
-                        str(data.get("sid", "")),
+                        req_sid,
                         str(data.get("room", "")),
                         str(data.get("user", "")),
                     )
                     self._send_json(code, res)
                 elif parsed.path == "/api/groups/leave":
                     code, res = bridge.chat_server.handle_web_group_leave(
-                        str(data.get("sid", "")),
+                        req_sid,
                         str(data.get("room", "")),
                     )
                     self._send_json(code, res)
                 elif parsed.path == "/api/mod":
+                    try:
+                        dur_val = float(data.get("duration", 300.0) or 300.0)
+                    except (TypeError, ValueError):
+                        dur_val = 300.0
                     res = bridge.chat_server.handle_web_mod(
-                        str(data.get("sid", "")),
+                        req_sid,
                         str(data.get("action", "")),
                         str(data.get("target", "")),
-                        float(data.get("duration", 300.0) or 300.0),
+                        dur_val,
                         str(data.get("new_role", "user")),
                     )
                     self._send_json(200, res)
                 elif parsed.path == "/api/public-url":
-                    code, payload = bridge.chat_server.handle_web_public_url(str(data.get("sid", "")))
+                    code, payload = bridge.chat_server.handle_web_public_url(req_sid)
                     self._send_json(code, payload)
                 elif parsed.path == "/api/password":
                     code, payload = bridge.chat_server.handle_web_password(
-                        str(data.get("sid", "")),
+                        req_sid,
                         str(data.get("current_password", "")),
                         str(data.get("new_password", "")),
                     )
                     self._send_json(code, payload)
                 elif parsed.path == "/api/burst":
                     code, payload = bridge.chat_server.handle_web_burst(
-                        str(data.get("sid", "")),
+                        req_sid,
                         str(data.get("mode", "")),
                         data.get("loss", 0),
                     )

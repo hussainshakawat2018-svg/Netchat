@@ -243,6 +243,17 @@ class ChatServer:
                     self._push_urls_to_admins()
         except OSError:
             pass
+        finally:
+            if self.running:
+                should_notify = False
+                with self._tunnel_lock:
+                    if self._tunnel_proc is proc:
+                        self._tunnel_proc = None
+                        self.public_url = ""
+                        should_notify = True
+                if should_notify:
+                    self._log("[PUBLIC URL] Tunnel closed.")
+                    self._push_urls_to_admins()
 
     def stop_public_tunnel(self) -> None:
         with self._tunnel_lock:

@@ -330,11 +330,14 @@ def test_auth_moderation_and_protocols() -> None:
                 except urllib.error.HTTPError as err:
                     return err.code, dict(err.headers.items()), err.read().decode("utf-8")
 
-            def http_post_full(path: str, payload: dict) -> tuple[int, dict[str, str], dict]:
+            def http_post_full(path: str, payload: dict, headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], dict]:
+                req_hdrs = {"Content-Type": "application/json"}
+                if headers:
+                    req_hdrs.update(headers)
                 req = urllib.request.Request(
                     base_url + path,
                     data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers=req_hdrs,
                     method="POST",
                 )
                 try:
@@ -343,8 +346,8 @@ def test_auth_moderation_and_protocols() -> None:
                 except urllib.error.HTTPError as err:
                     return err.code, dict(err.headers.items()), json.loads(err.read().decode("utf-8"))
 
-            def http_post_raw(path: str, payload: dict) -> tuple[int, dict]:
-                st, _hdrs, body = http_post_full(path, payload)
+            def http_post_raw(path: str, payload: dict, headers: dict[str, str] | None = None) -> tuple[int, dict]:
+                st, _hdrs, body = http_post_full(path, payload, headers=headers)
                 return st, body
 
             def http_get(path: str) -> tuple[int, str]:
@@ -435,6 +438,13 @@ def test_auth_moderation_and_protocols() -> None:
             cookie_code, _ch, cookie_raw = http_get_raw("/api/session", headers={"Cookie": f"netchat_sid={wsid}"})
             cookie_sess = json.loads(cookie_raw)
             assert cookie_code == 200 and cookie_sess["ok"] is True and cookie_sess["user"] == "webuser"
+
+            cookie_rooms_code, _crh, cookie_rooms_raw = http_get_raw("/api/rooms", headers={"Cookie": f"netchat_sid={wsid}"})
+            assert cookie_rooms_code == 200 and json.loads(cookie_rooms_raw)["ok"] is True
+            cookie_chat_code, cookie_chat_res = http_post_raw("/api/chat", {"text": "Cookie auth chat", "room": "lab"}, headers={"Cookie": f"netchat_sid={wsid}"})
+            assert cookie_chat_code == 200 and cookie_chat_res["ok"] is True
+            bad_dur_code, bad_dur_res = http_post_raw("/api/mod", {"sid": wsid, "action": "suspend", "target": "admin", "duration": "not_a_number"})
+            assert bad_dur_code == 200 and bad_dur_res["ok"] is False
 
             wlogin_mobile = http_post("/api/login", {"user": "webuser", "password": "web456"})
             assert wlogin_mobile["ok"] is True and wlogin_mobile["sid"] != wsid
