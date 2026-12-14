@@ -262,7 +262,10 @@ class AuthStore:
                 target["suspended_until"] = 0.0
                 msg = f"{t_name} was unsuspended by {a_name}."
             elif action == "kick":
-                msg = f"{t_name} was kicked by {a_name}."
+                snap = self._public_record(target)
+                self.accounts.pop(target_key, None)
+                self._save_locked()
+                return True, f"{t_name} was kicked and removed from the server by {a_name}.", snap
             elif action == "set_role":
                 if new_role not in ("user", "moderator"):
                     return False, "Role can only be set to 'user' or 'moderator'.", None

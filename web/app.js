@@ -1936,7 +1936,7 @@
     el.banConfirmBox.classList.add("hidden");
     state.pendingBanTarget = "";
     await refreshAccounts();
-    if (action === "ban" && res.ok) {
+    if ((action === "ban" || action === "kick") && res.ok) {
       await refreshRooms();
       if (state.activeSheet === "person") {
         closeSheet(false);

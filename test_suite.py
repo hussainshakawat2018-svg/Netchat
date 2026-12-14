@@ -575,24 +575,26 @@ def test_auth_moderation_and_protocols() -> None:
             assert http_post_raw("/api/chat", {"sid": wsid, "text": "Muted Group", "room": gid})[0] == 403
             assert http_post("/api/mod", {"sid": asid, "action": "unmute", "target": "webuser"})["ok"] is True
 
-            assert http_post("/api/mod", {"sid": asid, "action": "kick", "target": "user2"})["ok"] is True
-            kicked_u2_ev = json.loads(http_get(f"/api/poll?sid={sid2}")[1])["events"]
-            assert any(ev.get("type") == "kicked" for ev in kicked_u2_ev)
-            relog_u2 = http_post("/api/login", {"user": "user2", "password": "u2pass"})
-            assert relog_u2["ok"] is True and relog_u2["sid"]
-            sid2 = relog_u2["sid"]
+            assert http_post("/api/register", {"user": "temp_kick", "password": "tkpass"})["ok"] is True
+            sid_tk = http_post("/api/login", {"user": "temp_kick", "password": "tkpass"})["sid"]
+            assert http_post_raw("/api/chat", {"sid": sid_tk, "text": "Temp hi", "room": "dm:temp_kick:user2"})[0] == 200
+            assert http_post("/api/mod", {"sid": asid, "action": "kick", "target": "temp_kick"})["ok"] is True
+            kicked_tk_ev = json.loads(http_get(f"/api/poll?sid={sid_tk}")[1])["events"]
+            assert any(ev.get("type") == "kicked" for ev in kicked_tk_ev)
+            assert http_post("/api/login", {"user": "temp_kick", "password": "tkpass"})["ok"] is False
+            assert not any(a["username"] == "temp_kick" for a in json.loads(http_get(f"/api/accounts?sid={asid}")[1])["accounts"])
+            assert not any(r["id"] == "dm:temp_kick:user2" for r in json.loads(http_get(f"/api/rooms?sid={sid2}")[1])["rooms"])
+            assert http_post("/api/register", {"user": "temp_kick", "password": "tkpass"})["ok"] is True
 
             c_mod.send_tcp({"type": "mod_action", "action": "kick", "target": "admin"})
             mod_kick_admin = [m for m in c_mod.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
             assert mod_kick_admin["ok"] is False
 
-            c_mod.send_tcp({"type": "mod_action", "action": "kick", "target": "user2"})
-            mod_kick_u2 = [m for m in c_mod.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
-            assert mod_kick_u2["ok"] is True
-            assert any(ev.get("type") == "kicked" for ev in json.loads(http_get(f"/api/poll?sid={sid2}")[1])["events"])
-            assert http_post("/api/mod", {"sid": asid, "action": "kick", "target": "user2"})["ok"] is True
-            sid2 = http_post("/api/login", {"user": "user2", "password": "u2pass"})["sid"]
-            assert sid2
+            c_mod.send_tcp({"type": "mod_action", "action": "kick", "target": "temp_kick"})
+            mod_kick_tk = [m for m in c_mod.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert mod_kick_tk["ok"] is True
+            assert http_post("/api/login", {"user": "temp_kick", "password": "tkpass"})["ok"] is False
+            assert not any(a["username"] == "temp_kick" for a in json.loads(http_get(f"/api/accounts?sid={asid}")[1])["accounts"])
 
             ban_web_res = http_post("/api/mod", {"sid": asid, "action": "ban", "target": "webuser"})
             assert ban_web_res["ok"] is True

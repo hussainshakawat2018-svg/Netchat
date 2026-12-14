@@ -639,6 +639,24 @@ class ChatServer:
                 )
                 self._push_accounts_to_staff()
 
+    def _purge_user_from_rooms(self, username: str) -> None:
+        ukey = (username or "").strip().lower()
+        if not ukey:
+            return
+        with self.rooms_lock:
+            for gid in list(self.groups.keys()):
+                grp = self.groups[gid]
+                grp["members"].discard(ukey)
+                if not grp["members"]:
+                    self.groups.pop(gid, None)
+                    self.room_history.pop(gid, None)
+            for rid in list(self.dm_pairs.keys()):
+                if ukey in self.dm_pairs[rid]:
+                    self.dm_pairs.pop(rid, None)
+                    self.room_history.pop(rid, None)
+            self.read_receipts.pop(ukey, None)
+        self._save_chat_db()
+
     def _apply_moderation_and_notify(
         self,
         actor: str,
@@ -672,7 +690,12 @@ class ChatServer:
                 self._kick_user_socket(target_sock, result_msg)
             for target_sid in target_sids:
                 self._kick_web_session(target_sid, result_msg)
-        if action in ("ban", "unban"):
+            if action == "kick":
+                self._purge_user_from_rooms(target_name)
+                self._push_rooms_to_users()
+            elif action == "ban":
+                self._push_rooms_to_users()
+        elif action == "unban":
             self._push_rooms_to_users()
         elif action in ("mute", "unmute"):
             if target_sock is not None:
