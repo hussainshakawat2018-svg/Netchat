@@ -58,11 +58,3 @@ tcp.port == 5000 || udp.port == 5001
 ```
 
 ---
-
-## 3. Viva Q&A
-- **Q: How are TCP and UDP used together in this app?**
-  - **A:** Authentication, moderation commands, presence updates, and reliable TCP chat run over `SOCK_STREAM` on port `5000`. UDP chat datagrams run over `SOCK_DGRAM` on port `5001` authenticated by a per-session `udp_token`.
-- **Q: Why does sending the exact same message twice produce different `ENC$...` ciphertext?**
-  - **A:** Each message generates a fresh 8-byte random **Nonce** (`secrets.token_bytes(8)`), ensuring identical plaintexts encrypt to completely different ciphertexts.
-- **Q: How are passwords stored and how does Role-Based Access Control (RBAC) work?**
-  - **A:** Passwords are hashed with PBKDF2-HMAC-SHA256 and a random 16-byte salt per user. Every moderation command is verified server-side against the authenticated socket's role (`admin` vs `moderator` vs `user`).
