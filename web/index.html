@@ -18,7 +18,7 @@
     })();
   </script>
   <link rel="icon" type="image/png" href="/logo.png?v=1">
-  <link rel="stylesheet" href="/app.css?v=9">
+  <link rel="stylesheet" href="/app.css?v=10">
 </head>
 <body>
   <div class="bg-stage">
@@ -28,152 +28,181 @@
     </div>
 
     <section id="authScreen" class="auth-wrap">
-      <div class="auth-brand">
-        <img src="/logo.png?v=1" alt="PortTalk logo" class="brand-logo">
-        <h1>PortTalk</h1>
-        <div class="muted">Local server chat</div>
-      </div>
-
-      <form id="authForm" class="glass col in" autocomplete="off" novalidate>
-        <div id="authSeg" class="seg" role="tablist" aria-label="Authentication mode">
-          <span class="th" aria-hidden="true"></span>
-          <button type="button" id="tabSignIn" role="tab" aria-selected="true">Sign in</button>
-          <button type="button" id="tabRegister" role="tab" aria-selected="false">Create account</button>
+      <div class="glass col in auth-card">
+        <div class="auth-head">
+          <div class="auth-brand-row">
+            <img src="/logo.png?v=1" alt="PortTalk logo" class="brand-logo">
+            <div>
+              <h1>Sign in to PortTalk</h1>
+              <div class="muted">Local server chat</div>
+            </div>
+          </div>
+          <button type="button" id="authThemeToggle" class="btn-secondary theme-icon-btn" aria-label="Switch theme" title="Theme: System">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+            </svg>
+          </button>
         </div>
 
-        <input id="authUser" aria-label="Username" placeholder="Username" autocomplete="off" required>
-        <input id="authPass" type="password" aria-label="Password" placeholder="Password" autocomplete="new-password" required>
-        <input id="authConfirm" type="password" class="hidden" aria-label="Confirm password" placeholder="Confirm password" autocomplete="new-password">
+        <form id="authForm" class="col" autocomplete="off" novalidate>
+          <div id="authSeg" class="seg" role="tablist" aria-label="Authentication mode">
+            <span class="th" aria-hidden="true"></span>
+            <button type="button" id="tabSignIn" role="tab" aria-selected="true">Sign in</button>
+            <button type="button" id="tabRegister" role="tab" aria-selected="false">Create account</button>
+          </div>
 
-        <div id="authStatus" class="muted" aria-live="polite"></div>
+          <div class="field">
+            <label for="authUser">Username</label>
+            <input id="authUser" placeholder="Username" autocomplete="off" required>
+          </div>
 
-        <button type="submit" id="authSubmit" class="btn-primary">Sign in</button>
-      </form>
+          <div class="field">
+            <label for="authPass">Password</label>
+            <div class="pass-row">
+              <input id="authPass" type="password" placeholder="Password" autocomplete="new-password" required>
+              <button type="button" id="togglePassBtn" class="btn-secondary pass-toggle" aria-pressed="false" aria-label="Show password">Show</button>
+            </div>
+          </div>
 
-      <div class="glass theme-bar">
-        <span class="muted">Theme</span>
-        <div id="authThemeSeg" class="seg seg-3" data-idx="0" role="tablist" aria-label="Theme preference">
-          <span class="th" aria-hidden="true"></span>
-          <button type="button" data-theme-choice="system" role="tab" aria-selected="true">System</button>
-          <button type="button" data-theme-choice="light" role="tab" aria-selected="false">Light</button>
-          <button type="button" data-theme-choice="dark" role="tab" aria-selected="false">Dark</button>
-        </div>
+          <div id="authConfirmWrap" class="field hidden">
+            <label for="authConfirm">Confirm password</label>
+            <input id="authConfirm" type="password" placeholder="Confirm password" autocomplete="new-password">
+          </div>
+
+          <div id="authStatus" class="muted" aria-live="polite"></div>
+
+          <button type="submit" id="authSubmit" class="btn-primary">Sign in</button>
+        </form>
       </div>
     </section>
 
     <section id="appShell" class="app-shell hidden">
-      <header id="topNav" class="top-nav hidden">
-        <div class="row">
+      <aside id="sideNav" class="side-nav glass" aria-label="Primary navigation">
+        <div class="side-brand">
           <img id="navBrand" src="/logo.png?v=1" alt="PortTalk" class="brand-logo-sm">
           <strong>PortTalk</strong>
         </div>
 
-        <div id="viewSeg" class="seg top-nav-seg" role="tablist" aria-label="App view">
-          <span class="th" aria-hidden="true"></span>
-          <button type="button" id="tabChatView" role="tab" aria-selected="true">Chats</button>
-          <button type="button" id="tabConsoleView" role="tab" aria-selected="false">Console</button>
-        </div>
+        <button type="button" id="tabChatView" class="side-btn active" aria-current="page">Chats</button>
+        <button type="button" id="tabConsoleView" class="side-btn hidden">Console</button>
 
-        <div class="row">
-          <span id="navIdentity" class="muted"></span>
-          <button type="button" id="navProfileBtn" class="btn-secondary btn-compact">Account</button>
-        </div>
-      </header>
+        <div class="side-spacer"></div>
 
-      <div id="chatView" class="chat-view">
-        <aside id="chatListPane" class="chat-list-pane">
-          <div class="chat-list-header">
-            <div class="chat-list-title-wrap">
-              <button type="button" id="myAvatarBtn" class="av-btn" aria-label="Open profile and settings">
-                <span id="myAvatar" class="av">A</span>
+        <button type="button" id="navProfileBtn" class="side-btn side-account">
+          <span id="sideAvatar" class="av av-sm">A</span>
+          <span id="navIdentity" class="side-identity">Account</span>
+        </button>
+      </aside>
+
+      <div id="appMain" class="app-main">
+        <div id="chatView" class="chat-view">
+          <aside id="chatListPane" class="chat-list-pane">
+            <div class="chat-list-header">
+              <div class="chat-list-title-wrap">
+                <button type="button" id="myAvatarBtn" class="av-btn" aria-label="Open profile and settings">
+                  <span id="myAvatar" class="av">A</span>
+                </button>
+                <h2>Chats</h2>
+              </div>
+              <button type="button" id="newChatBtn" class="btn-primary btn-compact">New</button>
+            </div>
+
+            <input id="chatSearchInput" type="search" aria-label="Search chats" placeholder="Search chats">
+
+            <div id="chatList" class="chat-scroll" aria-label="Conversations"></div>
+          </aside>
+
+          <main id="convPane" class="conv-pane">
+            <div class="conv-header">
+              <button type="button" id="convBackBtn" class="btn-secondary conv-back-btn" aria-label="Back to chat list">Back</button>
+              <button type="button" id="convTitleBtn" class="conv-title-btn">
+                <div class="av-wrap">
+                  <span id="convAvatar" class="av">G</span>
+                  <span id="convOnlineDot" class="online-dot hidden"></span>
+                </div>
+                <div class="conv-title-meta">
+                  <span id="convTitle" class="conv-title-text">General</span>
+                  <span id="convSubtitle" class="conv-sub-text">Public channel</span>
+                </div>
               </button>
-              <h1>Chats</h1>
-            </div>
-            <button type="button" id="newChatBtn" class="btn-primary btn-compact">New</button>
-          </div>
-
-          <input id="chatSearchInput" type="search" aria-label="Search chats" placeholder="Search chats">
-
-          <div id="chatList" class="chat-scroll" aria-label="Conversations"></div>
-        </aside>
-
-        <main id="convPane" class="conv-pane">
-          <div class="conv-header">
-            <button type="button" id="convBackBtn" class="btn-secondary conv-back-btn" aria-label="Back to chat list">Back</button>
-            <button type="button" id="convTitleBtn" class="conv-title-btn">
-              <div class="av-wrap">
-                <span id="convAvatar" class="av">G</span>
-                <span id="convOnlineDot" class="online-dot hidden"></span>
+              <span id="connBadge" class="ok-text">Connected</span>
+              <div id="convMenuWrap" class="conv-menu-wrap hidden">
+                <button type="button" id="convMenuBtn" class="btn-secondary conv-menu-btn" aria-label="More options" aria-haspopup="menu" aria-expanded="false">⋯</button>
+                <div id="convMenu" class="conv-menu glass hidden" role="menu">
+                  <button type="button" id="deleteChatBtn" class="conv-menu-item" role="menuitem">Clear chat</button>
+                </div>
               </div>
-              <div class="conv-title-meta">
-                <span id="convTitle" class="conv-title-text">General</span>
-                <span id="convSubtitle" class="conv-sub-text">Public channel</span>
-              </div>
-            </button>
-            <button type="button" id="deleteChatBtn" class="btn-danger btn-compact hidden">Delete</button>
-            <span id="connBadge" class="ok-text">Connected</span>
-          </div>
-
-          <div id="deleteChatConfirm" class="confirm-bar hidden">
-            <span id="deleteChatConfirmText" class="muted">Delete this chat?</span>
-            <div class="row">
-              <button type="button" id="confirmDeleteChatYes" class="btn-danger btn-compact">Confirm</button>
-              <button type="button" id="confirmDeleteChatNo" class="btn-secondary btn-compact">Cancel</button>
             </div>
-          </div>
 
-          <div id="msgList" class="msg-list" aria-live="polite">
-            <div class="msg-spacer"></div>
-          </div>
+            <div id="deleteChatConfirm" class="confirm-bar hidden">
+              <span id="deleteChatConfirmText" class="muted">Delete this chat?</span>
+              <div class="row">
+                <button type="button" id="confirmDeleteChatYes" class="btn-danger btn-compact">Confirm</button>
+                <button type="button" id="confirmDeleteChatNo" class="btn-secondary btn-compact">Cancel</button>
+              </div>
+            </div>
 
-          <div class="conv-footer">
-            <div id="mutedBanner" class="sys-pill warn hidden"></div>
-            <form id="chatForm" class="composer">
-              <input id="chatInput" aria-label="Message" placeholder="Message General" autocomplete="off">
-              <button type="submit" id="sendBtn" class="btn-primary">Send</button>
-            </form>
-          </div>
-        </main>
-      </div>
+            <div id="msgList" class="msg-list" aria-live="polite">
+              <div class="msg-spacer"></div>
+            </div>
 
-      <section id="consoleView" class="console-view hidden">
-        <div class="console-top">
-          <h2>Server Console</h2>
-          <div id="consoleSeg" class="seg seg-4" data-idx="0" role="tablist" aria-label="Console sections">
-            <span class="th" aria-hidden="true"></span>
-            <button type="button" data-console-tab="overview" role="tab" aria-selected="true">Overview</button>
-            <button type="button" data-console-tab="people" role="tab" aria-selected="false">People</button>
-            <button type="button" data-console-tab="lab" role="tab" aria-selected="false">Network lab</button>
-            <button type="button" data-console-tab="log" role="tab" aria-selected="false">Log</button>
-          </div>
+            <div class="conv-footer">
+              <div id="mutedBanner" class="sys-pill warn hidden"></div>
+              <form id="chatForm" class="composer">
+                <input id="chatInput" aria-label="Message" placeholder="Message General" autocomplete="off">
+                <button type="submit" id="sendBtn" class="btn-primary">Send</button>
+              </form>
+            </div>
+          </main>
         </div>
 
-        <div id="consolePanelOverview" class="console-tab-panel">
-          <div class="overview-grid">
-            <div class="col">
-              <div class="glass col">
-                <h2>Server status</h2>
-                <div id="consolePorts" class="muted">Running on TCP 5000, UDP 5001, web 8080</div>
+        <section id="consoleView" class="console-view hidden">
+          <div class="console-top">
+            <h1>Server console</h1>
+            <div id="consoleSeg" class="seg seg-4" data-idx="0" role="tablist" aria-label="Console sections">
+              <span class="th" aria-hidden="true"></span>
+              <button type="button" data-console-tab="overview" role="tab" aria-selected="true">Overview</button>
+              <button type="button" data-console-tab="people" role="tab" aria-selected="false">People</button>
+              <button type="button" data-console-tab="lab" role="tab" aria-selected="false">Network lab</button>
+              <button type="button" data-console-tab="log" role="tab" aria-selected="false">Log</button>
+            </div>
+          </div>
+
+          <div id="consolePanelOverview" class="console-tab-panel">
+            <div class="overview-stats">
+              <div class="glass col-sm">
+                <div class="muted">Status</div>
+                <h2>Running</h2>
+                <div id="consolePorts" class="muted">TCP 5000, UDP 5001, web 8080</div>
               </div>
 
+              <div class="glass col-sm">
+                <div class="muted">Online now</div>
+                <h2 id="consoleOnlineCount">0 people</h2>
+                <div id="consoleOnlineSub" class="muted">Connected right now</div>
+              </div>
+            </div>
+
+            <div class="overview-main">
               <div class="glass col">
                 <h2>Share this server</h2>
                 <div class="col-sm">
-                  <div class="muted">LAN link</div>
+                  <label for="consoleUrlText" class="muted">LAN link</label>
                   <div class="link-box">
                     <span id="consoleUrlText" class="console-url">Loading...</span>
                     <button type="button" id="copyUrlBtn" class="btn-secondary btn-compact">Copy</button>
                   </div>
                 </div>
                 <div class="col-sm">
-                  <div class="muted">Public link</div>
+                  <label for="consolePublicUrlText" class="muted">Public link</label>
                   <div class="link-box">
                     <span id="consolePublicUrlText" class="console-url is-empty">Not created yet</span>
                     <button type="button" id="copyPublicUrlBtn" class="btn-secondary btn-compact" disabled>Copy</button>
                   </div>
                   <div class="row">
                     <button type="button" id="publicUrlBtn" class="btn-primary">Create public link</button>
-                    <button type="button" id="consoleQrBtn" class="btn-secondary" disabled>Generate QR code</button>
+                    <button type="button" id="consoleQrBtn" class="btn-secondary" disabled>Show QR code</button>
                   </div>
                   <div id="consoleQrBox" class="qr-box hidden">
                     <img id="consoleQrImg" class="qr-img" alt="Public link QR code">
@@ -181,9 +210,13 @@
                 </div>
                 <div id="urlStatus" class="muted" aria-live="polite"></div>
               </div>
+
+              <div class="glass col">
+                <h2>Online users</h2>
+                <div id="consoleOnlineList" class="online-users-list"></div>
+              </div>
             </div>
           </div>
-        </div>
 
         <div id="consolePanelPeople" class="console-tab-panel hidden">
           <div class="people-split">
@@ -288,10 +321,12 @@
           </div>
         </div>
       </section>
+      </div>
 
-      <nav id="mobileTabBar" class="mobile-tabbar hidden" aria-label="Admin navigation">
+      <nav id="mobileTabBar" class="mobile-tabbar hidden" aria-label="Bottom navigation">
         <button type="button" id="mobTabChats" class="active">Chats</button>
-        <button type="button" id="mobTabConsole">Console</button>
+        <button type="button" id="mobTabConsole" class="hidden">Console</button>
+        <button type="button" id="mobTabAccount">Account</button>
       </nav>
     </section>
 
@@ -424,6 +459,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=16"></script>
+  <script src="/app.js?v=17"></script>
 </body>
 </html>

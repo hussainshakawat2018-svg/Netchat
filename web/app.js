@@ -41,6 +41,7 @@
     serverOffset: 0,
     burstRun: 0,
     publicUrlActive: false,
+    lastRenderedDateKey: "",
     darkQuery: window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null
   };
 
@@ -48,7 +49,7 @@
     authScreen: document.getElementById("authScreen"),
     appShell: document.getElementById("appShell"),
     metaThemeColor: document.getElementById("metaThemeColor"),
-    authThemeSeg: document.getElementById("authThemeSeg"),
+    authThemeToggle: document.getElementById("authThemeToggle"),
     profileThemeSeg: document.getElementById("profileThemeSeg"),
 
     authSeg: document.getElementById("authSeg"),
@@ -57,21 +58,24 @@
     authForm: document.getElementById("authForm"),
     authUser: document.getElementById("authUser"),
     authPass: document.getElementById("authPass"),
+    togglePassBtn: document.getElementById("togglePassBtn"),
+    authConfirmWrap: document.getElementById("authConfirmWrap"),
     authConfirm: document.getElementById("authConfirm"),
     authStatus: document.getElementById("authStatus"),
     authSubmit: document.getElementById("authSubmit"),
 
-    topNav: document.getElementById("topNav"),
+    sideNav: document.getElementById("sideNav"),
     navBrand: document.getElementById("navBrand"),
+    sideAvatar: document.getElementById("sideAvatar"),
     navIdentity: document.getElementById("navIdentity"),
     navProfileBtn: document.getElementById("navProfileBtn"),
-    viewSeg: document.getElementById("viewSeg"),
     tabChatView: document.getElementById("tabChatView"),
     tabConsoleView: document.getElementById("tabConsoleView"),
 
     mobileTabBar: document.getElementById("mobileTabBar"),
     mobTabChats: document.getElementById("mobTabChats"),
     mobTabConsole: document.getElementById("mobTabConsole"),
+    mobTabAccount: document.getElementById("mobTabAccount"),
 
     chatView: document.getElementById("chatView"),
     chatListPane: document.getElementById("chatListPane"),
@@ -88,6 +92,9 @@
     convOnlineDot: document.getElementById("convOnlineDot"),
     convTitle: document.getElementById("convTitle"),
     convSubtitle: document.getElementById("convSubtitle"),
+    convMenuWrap: document.getElementById("convMenuWrap"),
+    convMenuBtn: document.getElementById("convMenuBtn"),
+    convMenu: document.getElementById("convMenu"),
     deleteChatBtn: document.getElementById("deleteChatBtn"),
     deleteChatConfirm: document.getElementById("deleteChatConfirm"),
     deleteChatConfirmText: document.getElementById("deleteChatConfirmText"),
@@ -108,6 +115,9 @@
     consolePanelLog: document.getElementById("consolePanelLog"),
 
     consolePorts: document.getElementById("consolePorts"),
+    consoleOnlineCount: document.getElementById("consoleOnlineCount"),
+    consoleOnlineSub: document.getElementById("consoleOnlineSub"),
+    consoleOnlineList: document.getElementById("consoleOnlineList"),
     consoleUrlText: document.getElementById("consoleUrlText"),
     consolePublicUrlText: document.getElementById("consolePublicUrlText"),
     copyUrlBtn: document.getElementById("copyUrlBtn"),
@@ -210,7 +220,7 @@
   };
 
   function isDesktop() {
-    return window.innerWidth >= 800;
+    return window.innerWidth >= 768;
   }
 
   function storageGet(store, key) {
@@ -320,6 +330,31 @@
     }
   }
 
+  function renderThemeToggleIcon(pref, resolved) {
+    if (!el.authThemeToggle) return;
+    const svg = el.authThemeToggle.querySelector("svg");
+    if (!svg) return;
+    const ns = "http://www.w3.org/2000/svg";
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    if (pref === "light" || (pref === "system" && resolved === "light")) {
+      const c = document.createElementNS(ns, "circle");
+      c.setAttribute("cx", "12");
+      c.setAttribute("cy", "12");
+      c.setAttribute("r", "4");
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", "M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41");
+      svg.appendChild(c);
+      svg.appendChild(p);
+    } else {
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z");
+      svg.appendChild(p);
+    }
+    const label = pref === "system" ? `Theme: System (${resolved})` : `Theme: ${pref === "dark" ? "Dark" : "Light"}`;
+    el.authThemeToggle.title = label;
+    el.authThemeToggle.setAttribute("aria-label", label);
+  }
+
   function applyTheme(pref, persist) {
     const clean = pref === "light" || pref === "dark" ? pref : "system";
     state.themePref = clean;
@@ -332,16 +367,22 @@
       const bgVal = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
       if (bgVal) el.metaThemeColor.setAttribute("content", bgVal);
     }
-    syncThemeSeg(el.authThemeSeg, clean);
+    renderThemeToggleIcon(clean, resolved);
     syncThemeSeg(el.profileThemeSeg, clean);
   }
 
   function initThemeControls() {
     const saved = storageGet(window.localStorage, THEME_KEY) || "system";
     applyTheme(saved, false);
-    for (const seg of [el.authThemeSeg, el.profileThemeSeg]) {
-      if (!seg) continue;
-      for (const btn of seg.querySelectorAll("button[data-theme-choice]")) {
+    if (el.authThemeToggle) {
+      el.authThemeToggle.addEventListener("click", () => {
+        const current = resolveTheme(state.themePref);
+        const next = current === "dark" ? "light" : "dark";
+        applyTheme(next, true);
+      });
+    }
+    if (el.profileThemeSeg) {
+      for (const btn of el.profileThemeSeg.querySelectorAll("button[data-theme-choice]")) {
         btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice, true));
       }
     }
@@ -429,6 +470,13 @@
     el.authUser.value = "";
     el.authPass.value = "";
     el.authConfirm.value = "";
+    el.authPass.type = "password";
+    el.authConfirm.type = "password";
+    if (el.togglePassBtn) {
+      el.togglePassBtn.textContent = "Show";
+      el.togglePassBtn.setAttribute("aria-pressed", "false");
+      el.togglePassBtn.setAttribute("aria-label", "Show password");
+    }
   }
 
   function setAuthMode(reg) {
@@ -436,7 +484,11 @@
     el.authSeg.classList.toggle("is-second", reg);
     el.tabSignIn.setAttribute("aria-selected", String(!reg));
     el.tabRegister.setAttribute("aria-selected", String(reg));
-    el.authConfirm.classList.toggle("hidden", !reg);
+    if (el.authConfirmWrap) {
+      el.authConfirmWrap.classList.toggle("hidden", !reg);
+    } else {
+      el.authConfirm.classList.toggle("hidden", !reg);
+    }
     el.authConfirm.required = reg;
     el.authPass.autocomplete = "new-password";
     el.authSubmit.textContent = reg ? "Create account" : "Sign in";
@@ -448,12 +500,56 @@
     return node.scrollHeight - node.scrollTop - node.clientHeight < 60;
   }
 
+  function fmtBubbleTime(epochSec) {
+    const ms = epochSec ? Number(epochSec) * 1000 : Date.now();
+    return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function dateMetaFor(epochSec) {
+    const ms = epochSec ? Number(epochSec) * 1000 : Date.now();
+    const d = new Date(ms);
+    const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+    const now = new Date();
+    const todayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+    const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const yestKey = `${yest.getFullYear()}-${yest.getMonth()}-${yest.getDate()}`;
+    let label;
+    if (key === todayKey) {
+      label = "Today";
+    } else if (key === yestKey) {
+      label = "Yesterday";
+    } else {
+      label = d.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+    }
+    return { key, label };
+  }
+
+  function removeEmptyState() {
+    const empty = el.msgList.querySelector(".msg-empty");
+    if (empty) empty.remove();
+  }
+
+  function ensureDateSeparator(epochSec) {
+    const meta = dateMetaFor(epochSec);
+    if (state.lastRenderedDateKey === meta.key) return;
+    state.lastRenderedDateKey = meta.key;
+    const sep = document.createElement("div");
+    sep.className = "msg-date-sep";
+    sep.textContent = meta.label;
+    el.msgList.appendChild(sep);
+  }
+
   function clearMessagesPane() {
     state.renderedMsgIds.clear();
+    state.lastRenderedDateKey = "";
     el.msgList.textContent = "";
     const spacer = document.createElement("div");
     spacer.className = "msg-spacer";
     el.msgList.appendChild(spacer);
+    const empty = document.createElement("div");
+    empty.className = "msg-empty muted";
+    empty.textContent = "No messages yet. Say hello to start the conversation.";
+    el.msgList.appendChild(empty);
   }
 
   function canDeleteMessage(mine, role) {
@@ -489,13 +585,15 @@
     }
   }
 
-  function appendChatBubble(sender, role, text, mine, animate, msgId) {
+  function appendChatBubble(sender, role, text, mine, animate, msgId, epochSec) {
     const numId = Number(msgId || 0);
     if (numId > 0) {
       if (state.renderedMsgIds.has(numId)) return;
       state.renderedMsgIds.add(numId);
     }
     const stick = isNearBottom(el.msgList);
+    removeEmptyState();
+    ensureDateSeparator(epochSec);
     const item = document.createElement("div");
     item.className = "msg-item " + (mine ? "mine" : "other") + (animate ? " in" : "");
     if (numId > 0) {
@@ -505,9 +603,11 @@
     const head = document.createElement("div");
     head.className = "msg-head";
 
+    const tStr = fmtBubbleTime(epochSec);
     const who = document.createElement("div");
     who.className = "msg-who";
-    who.textContent = mine ? "You" : (role && role !== "user" ? `${sender}, ${role}` : sender);
+    const whoName = mine ? "You" : (role && role !== "user" ? `${sender}, ${role}` : sender);
+    who.textContent = `${whoName}, ${tStr}`;
     head.appendChild(who);
 
     if (numId > 0 && canDeleteMessage(mine, role)) {
@@ -571,13 +671,17 @@
     }
   }
 
-  function appendSystemPill(text, isWarn, animate, msgId) {
+  function appendSystemPill(text, isWarn, animate, msgId, epochSec) {
     const numId = Number(msgId || 0);
     if (numId > 0) {
       if (state.renderedMsgIds.has(numId)) return;
       state.renderedMsgIds.add(numId);
     }
     const stick = isNearBottom(el.msgList);
+    removeEmptyState();
+    if (epochSec) {
+      ensureDateSeparator(epochSec);
+    }
     const pill = document.createElement("div");
     pill.className = "sys-pill" + (animate ? " in" : "") + (isWarn ? " warn" : "");
     pill.textContent = text;
@@ -720,29 +824,36 @@
     });
   }
 
+  function closeConvMenu() {
+    if (el.convMenu) el.convMenu.classList.add("hidden");
+    if (el.convMenuBtn) el.convMenuBtn.setAttribute("aria-expanded", "false");
+  }
+
   function hideDeleteChatConfirm() {
     el.deleteChatConfirm.classList.add("hidden");
   }
 
   function updateDeleteChatButton() {
     const rid = state.activeRoom;
+    let canAction = false;
     if (rid === "lab") {
-      const canClear = state.role === "admin";
-      el.deleteChatBtn.textContent = "Clear";
-      el.deleteChatBtn.classList.toggle("hidden", !canClear);
+      canAction = state.role === "admin";
+      el.deleteChatBtn.textContent = "Clear chat";
     } else if (rid.startsWith("dm:")) {
-      el.deleteChatBtn.textContent = "Delete";
-      el.deleteChatBtn.classList.remove("hidden");
+      canAction = true;
+      el.deleteChatBtn.textContent = "Delete chat";
     } else if (rid.startsWith("grp:")) {
       const grp = state.groups.find((g) => g.id === rid);
-      const canDel = Boolean(
+      canAction = Boolean(
         grp && (state.role === "admin" || String(grp.creator || "").toLowerCase() === state.user.toLowerCase())
       );
-      el.deleteChatBtn.textContent = "Delete";
-      el.deleteChatBtn.classList.toggle("hidden", !canDel);
-    } else {
-      el.deleteChatBtn.classList.add("hidden");
+      el.deleteChatBtn.textContent = "Delete group";
     }
+    if (el.convMenuWrap) {
+      el.convMenuWrap.classList.toggle("hidden", !canAction);
+    }
+    el.deleteChatBtn.classList.toggle("hidden", !canAction);
+    if (!canAction) closeConvMenu();
   }
 
   function updateConvHeader() {
@@ -784,6 +895,66 @@
     updateDeleteChatButton();
   }
 
+  function renderConsoleOnlineUsers() {
+    if (!el.consoleOnlineList || !el.consoleOnlineCount) return;
+    const list = state.onlineUsers || [];
+    const count = list.length;
+    el.consoleOnlineCount.textContent = count === 1 ? "1 person" : `${count} people`;
+    if (el.consoleOnlineSub) {
+      el.consoleOnlineSub.textContent = count ? "Connected right now" : "Waiting for connections";
+    }
+    el.consoleOnlineList.textContent = "";
+    if (!count) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No users online yet.";
+      el.consoleOnlineList.appendChild(empty);
+      return;
+    }
+    for (const u of list) {
+      const row = document.createElement("div");
+      row.className = "online-user-row";
+
+      const avWrap = document.createElement("div");
+      avWrap.className = "av-wrap";
+      const av = document.createElement("span");
+      av.className = "av";
+      av.textContent = (u.user || "U").slice(0, 1).toUpperCase();
+      const dot = document.createElement("span");
+      dot.className = "online-dot";
+      avWrap.appendChild(av);
+      avWrap.appendChild(dot);
+
+      const meta = document.createElement("div");
+      meta.className = "online-user-meta";
+      const nm = document.createElement("div");
+      nm.className = "online-user-name";
+      nm.textContent = u.user || "";
+      const sub = document.createElement("div");
+      sub.className = "muted";
+      const modeText = u.user === "Host Admin" ? "this PC" : (u.mode || "web").toUpperCase();
+      sub.textContent = `${roleLabel(u.role)}, ${modeText}`;
+      meta.appendChild(nm);
+      meta.appendChild(sub);
+
+      row.appendChild(avWrap);
+      row.appendChild(meta);
+
+      if (u.muted) {
+        const badge = document.createElement("span");
+        badge.className = "badge warn";
+        badge.textContent = "Muted";
+        row.appendChild(badge);
+      } else {
+        const badge = document.createElement("span");
+        badge.className = "badge ok";
+        badge.textContent = "Online";
+        row.appendChild(badge);
+      }
+      el.consoleOnlineList.appendChild(row);
+    }
+  }
+
   function updatePresenceState() {
     let mutedMe = false;
     for (const u of state.onlineUsers) {
@@ -796,14 +967,17 @@
     el.chatInput.disabled = mutedMe;
     el.sendBtn.disabled = mutedMe;
 
-    el.myAvatar.textContent = (state.user || "A").slice(0, 1).toUpperCase();
-    el.profileAvatar.textContent = (state.user || "A").slice(0, 1).toUpperCase();
+    const initial = (state.user || "A").slice(0, 1).toUpperCase();
+    el.myAvatar.textContent = initial;
+    if (el.sideAvatar) el.sideAvatar.textContent = initial;
+    el.profileAvatar.textContent = initial;
     el.profileName.textContent = state.user || "";
     el.profileMeta.textContent = roleLabel(state.role);
     const activeDur = Date.now() / 1000 - (state.sessionStartedAt || Date.now() / 1000);
     el.profileStatusLine.textContent = mutedMe ? "Muted" : "Online";
     el.profileStatusLine.className = mutedMe ? "err-text" : "ok-text";
     el.profileSinceLine.textContent = `Active ${fmtDur(activeDur)}`;
+    renderConsoleOnlineUsers();
     updateConvHeader();
   }
 
@@ -844,9 +1018,9 @@
       }
       if (ev.type === "chat") {
         const mine = ev.sender.toLowerCase() === state.user.toLowerCase();
-        appendChatBubble(ev.sender, ev.role, ev.body, mine, false, ev.id);
+        appendChatBubble(ev.sender, ev.role, ev.body, mine, false, ev.id, ev.at);
       } else if (ev.type === "system") {
-        appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", false, ev.id);
+        appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", false, ev.id, ev.at);
       }
     }
     renderSeenIndicator();
@@ -857,11 +1031,9 @@
   }
 
   function updateTabBarVisibility() {
-    const isAdmin = state.role === "admin";
-    const hideTab = !isAdmin || (state.activeView === "chat" && state.inConversation);
-    el.appShell.classList.toggle("admin-mobile", isAdmin);
+    const hideTab = state.activeView === "chat" && state.inConversation;
     el.appShell.classList.toggle("hide-tabbar", hideTab);
-    el.mobileTabBar.classList.toggle("hidden", !isAdmin);
+    el.mobileTabBar.classList.toggle("hidden", !state.sid);
   }
 
   async function openConversation(roomId, pushHistory) {
@@ -1406,9 +1578,10 @@
     const isAdmin = state.role === "admin";
     const isMod = state.role === "moderator";
 
-    el.topNav.classList.toggle("hidden", !isAdmin);
+    el.tabConsoleView.classList.toggle("hidden", !isAdmin);
+    el.mobTabConsole.classList.toggle("hidden", !isAdmin);
     el.modPanel.classList.toggle("hidden", !isMod);
-    el.navIdentity.textContent = state.user;
+    el.navIdentity.textContent = state.user || "Account";
     updateTabBarVisibility();
 
     if (!isAdmin && state.activeView === "console") {
@@ -1428,9 +1601,15 @@
     state.activeView = view;
     saveStoredNav();
     const isConsole = view === "console";
-    el.viewSeg.classList.toggle("is-second", isConsole);
-    el.tabChatView.setAttribute("aria-selected", String(!isConsole));
-    el.tabConsoleView.setAttribute("aria-selected", String(isConsole));
+    el.tabChatView.classList.toggle("active", !isConsole);
+    el.tabConsoleView.classList.toggle("active", isConsole);
+    if (!isConsole) {
+      el.tabChatView.setAttribute("aria-current", "page");
+      el.tabConsoleView.removeAttribute("aria-current");
+    } else {
+      el.tabConsoleView.setAttribute("aria-current", "page");
+      el.tabChatView.removeAttribute("aria-current");
+    }
     el.mobTabChats.classList.toggle("active", !isConsole);
     el.mobTabConsole.classList.toggle("active", isConsole);
     el.chatView.classList.toggle("hidden", isConsole);
@@ -1704,7 +1883,7 @@
             (isDesktop() || state.inConversation);
           if (viewingRoom) {
             const mine = ev.sender.toLowerCase() === state.user.toLowerCase();
-            appendChatBubble(ev.sender, ev.role, ev.body, mine, true, ev.id);
+            appendChatBubble(ev.sender, ev.role, ev.body, mine, true, ev.id, ev.at);
             renderSeenIndicator();
             if (!mine && ev.id) {
               markRoomRead(evRoom, ev.id);
@@ -1732,7 +1911,7 @@
             evRoom === state.activeRoom &&
             (isDesktop() || state.inConversation);
           if (viewingRoom) {
-            appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", true, ev.id);
+            appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", true, ev.id, ev.at);
           }
           needRoomsRefresh = true;
         } else if (ev.type === "mod_notice") {
@@ -1843,6 +2022,17 @@
 
   el.tabSignIn.addEventListener("click", () => setAuthMode(false));
   el.tabRegister.addEventListener("click", () => setAuthMode(true));
+  if (el.togglePassBtn) {
+    el.togglePassBtn.addEventListener("click", () => {
+      const shown = el.authPass.type === "text";
+      const nextType = shown ? "password" : "text";
+      el.authPass.type = nextType;
+      el.authConfirm.type = nextType;
+      el.togglePassBtn.textContent = shown ? "Show" : "Hide";
+      el.togglePassBtn.setAttribute("aria-pressed", String(!shown));
+      el.togglePassBtn.setAttribute("aria-label", shown ? "Show password" : "Hide password");
+    });
+  }
 
   el.authForm.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1914,6 +2104,12 @@
     updatePresenceState();
     openSheet("profile", true);
   });
+  if (el.mobTabAccount) {
+    el.mobTabAccount.addEventListener("click", () => {
+      updatePresenceState();
+      openSheet("profile", true);
+    });
+  }
   el.profileCloseBtn.addEventListener("click", () => closeSheet(false));
 
   el.newChatBtn.addEventListener("click", async () => {
@@ -1937,8 +2133,25 @@
     renderLogEntries();
   });
 
-  el.convBackBtn.addEventListener("click", () => closeConversation(false));
+  el.convBackBtn.addEventListener("click", () => {
+    closeConvMenu();
+    closeConversation(false);
+  });
+  if (el.convMenuBtn) {
+    el.convMenuBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = el.convMenu.classList.contains("hidden");
+      el.convMenu.classList.toggle("hidden", !willOpen);
+      el.convMenuBtn.setAttribute("aria-expanded", String(willOpen));
+    });
+  }
+  document.addEventListener("click", (e) => {
+    if (el.convMenu && !el.convMenu.classList.contains("hidden") && !el.convMenuWrap.contains(e.target)) {
+      closeConvMenu();
+    }
+  });
   el.deleteChatBtn.addEventListener("click", () => {
+    closeConvMenu();
     const rid = state.activeRoom;
     if (rid === "lab") {
       el.deleteChatConfirmText.textContent = "Clear all messages in General?";
@@ -1985,8 +2198,11 @@
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.activeSheet) {
-      closeSheet(false);
+    if (e.key === "Escape") {
+      closeConvMenu();
+      if (state.activeSheet) {
+        closeSheet(false);
+      }
     }
   });
 
