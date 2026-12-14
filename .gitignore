@@ -4,4 +4,9 @@ __pycache__/
 users_db.json
 sessions_db.json
 chat_db.json
+secret.key
+data/
+tools/
+dist/
+build/
 .idea/

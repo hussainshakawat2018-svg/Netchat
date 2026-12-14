@@ -11,7 +11,19 @@ from pathlib import Path
 from typing import Any
 
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,24}$")
-_VALID_ROLES = {"admin", "moderator", "user"}
+_VALID_ROLES = {"moderator", "user"}
+_RESERVED_USERNAMES = {
+    "admin",
+    "administrator",
+    "host",
+    "hostadmin",
+    "host_admin",
+    "host-admin",
+    "root",
+    "system",
+    "server",
+    "porttalk",
+}
 
 
 def format_remaining(seconds: float) -> str:
@@ -30,6 +42,7 @@ class AuthStore:
         self.db_path = Path(db_path)
         self.lock = threading.Lock()
         self.accounts: dict[str, dict[str, Any]] = {}
+        self._login_failures: dict[str, list[float]] = {}
         self._load_or_init()
 
     def _hash_password(self, password: str, salt_hex: str) -> str:
@@ -59,18 +72,22 @@ class AuthStore:
                 try:
                     raw = json.loads(self.db_path.read_text(encoding="utf-8"))
                     if isinstance(raw, dict):
-                        self.accounts = raw
+                        cleaned = {
+                            k: v
+                            for k, v in raw.items()
+                            if isinstance(k, str)
+                            and isinstance(v, dict)
+                            and k.lower() != "admin"
+                            and v.get("role") != "admin"
+                        }
+                        self.accounts = cleaned
+                        if len(cleaned) != len(raw):
+                            self._save_locked()
                         return
                 except (OSError, json.JSONDecodeError):
                     pass
 
-            defaults = [
-                ("admin", "admin123", "admin"),
-            ]
-            self.accounts = {
-                uname.lower(): self._make_record(uname, pwd, role)
-                for uname, pwd, role in defaults
-            }
+            self.accounts = {}
             self._save_locked()
 
     def _save_locked(self) -> None:
@@ -94,18 +111,46 @@ class AuthStore:
         uname = (username or "").strip()
         if not _USERNAME_RE.match(uname):
             return False, "Username must be 3-24 characters (letters, numbers, _, ., -)."
-        if not password or len(password) < 4:
-            return False, "Password must be at least 4 characters long."
+        key = uname.lower()
+        if key in _RESERVED_USERNAMES:
+            return False, "That username is reserved."
+        if not password or len(password) < 8:
+            return False, "Password must be at least 8 characters long."
         if role not in _VALID_ROLES:
             return False, "Invalid account role."
 
-        key = uname.lower()
         with self.lock:
             if key in self.accounts:
                 return False, f"Username '{uname}' already exists."
-            self.accounts[key] = self._make_record(uname, password, role)
+            self.accounts[key] = self._make_record(uname, password, "user")
             self._save_locked()
         return True, f"Account '{uname}' created successfully."
+
+    def authenticate_with_limit(
+        self,
+        username: str,
+        password: str,
+        client_key: str,
+    ) -> tuple[bool, str, dict[str, Any] | None]:
+        uname = (username or "").strip()
+        ukey = uname.lower()
+        limit_key = f"{client_key}|{ukey}"
+        now = time.time()
+        with self.lock:
+            recent = [t for t in self._login_failures.get(limit_key, []) if now - t < 60.0]
+            if len(recent) >= 5:
+                wait_sec = max(1, int(60.0 - (now - recent[0])))
+                self._login_failures[limit_key] = recent
+                return False, f"Too many failed login attempts. Try again in {wait_sec}s.", None
+        ok, text, acct = self.authenticate(username, password)
+        with self.lock:
+            if ok:
+                self._login_failures.pop(limit_key, None)
+            elif text == "Invalid username or password.":
+                recent = [t for t in self._login_failures.get(limit_key, []) if now - t < 60.0]
+                recent.append(now)
+                self._login_failures[limit_key] = recent
+        return ok, text, acct
 
     def authenticate(self, username: str, password: str) -> tuple[bool, str, dict[str, Any] | None]:
         uname = (username or "").strip()
@@ -136,11 +181,13 @@ class AuthStore:
 
     def uses_default_admin_password(self) -> bool:
         with self.lock:
-            rec = self.accounts.get("admin")
-            if rec is None:
-                return False
-            actual = self._hash_password("admin123", rec["salt"])
-            return hmac.compare_digest(rec["password_hash"], actual)
+            for rec in self.accounts.values():
+                if rec.get("role") != "admin":
+                    continue
+                actual = self._hash_password("admin123", rec["salt"])
+                if hmac.compare_digest(rec["password_hash"], actual):
+                    return True
+            return False
 
     def change_password(
         self,
@@ -149,8 +196,8 @@ class AuthStore:
         new_password: str,
     ) -> tuple[bool, str]:
         key = (username or "").strip().lower()
-        if not new_password or len(new_password) < 4:
-            return False, "New password must be at least 4 characters long."
+        if not new_password or len(new_password) < 8:
+            return False, "New password must be at least 8 characters long."
         with self.lock:
             rec = self.accounts.get(key)
             if rec is None:
@@ -205,6 +252,7 @@ class AuthStore:
         action: str,
         duration_sec: float = 0.0,
         new_role: str = "user",
+        actor_role_override: str = "",
     ) -> tuple[bool, str, dict[str, Any] | None]:
         actor_key = (actor_username or "").strip().lower()
         target_key = (target_username or "").strip().lower()
@@ -216,13 +264,20 @@ class AuthStore:
         with self.lock:
             actor = self.accounts.get(actor_key)
             target = self.accounts.get(target_key)
-            if actor is None or target is None:
+            if target is None:
                 return False, "Target account not found.", None
 
-            actor_role = actor["role"]
+            if actor_role_override == "admin":
+                actor_role = "admin"
+                a_name = actor_username or "Host Admin"
+            elif actor is None:
+                return False, "Target account not found.", None
+            else:
+                actor_role = actor["role"]
+                a_name = actor["username"]
+
             target_role = target["role"]
             t_name = target["username"]
-            a_name = actor["username"]
 
             if actor_role == "user":
                 return False, "Permission denied: regular users cannot moderate.", None

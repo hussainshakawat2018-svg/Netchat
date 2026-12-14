@@ -7,7 +7,6 @@
   const STORE_VIEW = "netchat.view";
   const STORE_IN_CHAT = "netchat.inChat";
   const STORE_CONSOLE_TAB = "netchat.consoleTab";
-  const STORE_MANUAL_LOGOUT = "netchat.manualLogout";
 
   const state = {
     themePref: "system",
@@ -61,7 +60,6 @@
     authConfirm: document.getElementById("authConfirm"),
     authStatus: document.getElementById("authStatus"),
     authSubmit: document.getElementById("authSubmit"),
-    hostAdminBtn: document.getElementById("hostAdminBtn"),
 
     topNav: document.getElementById("topNav"),
     navBrand: document.getElementById("navBrand"),
@@ -119,12 +117,6 @@
     consoleQrBox: document.getElementById("consoleQrBox"),
     consoleQrImg: document.getElementById("consoleQrImg"),
     urlStatus: document.getElementById("urlStatus"),
-
-    pwForm: document.getElementById("pwForm"),
-    pwCurrent: document.getElementById("pwCurrent"),
-    pwNew: document.getElementById("pwNew"),
-    pwConfirm: document.getElementById("pwConfirm"),
-    pwStatus: document.getElementById("pwStatus"),
 
     peopleCountBadge: document.getElementById("peopleCountBadge"),
     openBannedBtn: document.getElementById("openBannedBtn"),
@@ -245,11 +237,13 @@
     const r = room || "lab";
     const v = view || "chat";
     const ic = inChat ? "1" : "0";
-    storageSet(window.sessionStorage, STORE_SID, sid);
+    if (sid && sid !== "host-cookie") {
+      storageSet(window.sessionStorage, STORE_SID, sid);
+      storageSet(window.localStorage, STORE_SID, sid);
+    }
     storageSet(window.sessionStorage, STORE_ROOM, r);
     storageSet(window.sessionStorage, STORE_VIEW, v);
     storageSet(window.sessionStorage, STORE_IN_CHAT, ic);
-    storageSet(window.localStorage, STORE_SID, sid);
     storageSet(window.localStorage, STORE_ROOM, r);
     storageSet(window.localStorage, STORE_VIEW, v);
     storageSet(window.localStorage, STORE_IN_CHAT, ic);
@@ -1860,6 +1854,10 @@
     }
 
     if (state.isRegister) {
+      if (p.length < 8) {
+        setStatus(el.authStatus, "Password must be at least 8 characters.", "err");
+        return;
+      }
       if (p !== el.authConfirm.value) {
         setStatus(el.authStatus, "Passwords do not match.", "err");
         return;
@@ -1883,27 +1881,10 @@
       return;
     }
 
-    storageRemove(window.sessionStorage, STORE_MANUAL_LOGOUT);
     await enterSession(res, "lab", res.role === "admin" ? "console" : "chat", false, "overview");
   });
 
-  function isHostBrowser() {
-    return location.hostname === "127.0.0.1" || location.hostname === "localhost";
-  }
-
-  el.hostAdminBtn.addEventListener("click", async () => {
-    storageRemove(window.sessionStorage, STORE_MANUAL_LOGOUT);
-    setStatus(el.authStatus, "Opening Host Admin...", "muted");
-    const res = await api("/api/host-login", {});
-    if (!res || !res.ok) {
-      setStatus(el.authStatus, (res && res.message) || "Host admin login unavailable.", "err");
-      return;
-    }
-    await enterSession(res, "lab", "console", false, "overview");
-  });
-
   async function doLogout() {
-    storageSet(window.sessionStorage, STORE_MANUAL_LOGOUT, "1");
     closeSheet(false);
     if (state.sid) {
       try {
@@ -1911,7 +1892,6 @@
       } catch (_e) {}
     }
     el.authPass.value = "";
-    el.hostAdminBtn.classList.toggle("hidden", !isHostBrowser());
     resetToAuth("Logged out.", false);
   }
 
@@ -2249,28 +2229,6 @@
     el.banConfirmBox.classList.add("hidden");
   });
 
-  el.pwForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const cur = el.pwCurrent.value;
-    const nw = el.pwNew.value;
-    const cnf = el.pwConfirm.value;
-    if (nw !== cnf) {
-      setStatus(el.pwStatus, "New passwords do not match.", "err");
-      return;
-    }
-    const res = await api("/api/password", {
-      sid: state.sid,
-      current_password: cur,
-      new_password: nw
-    });
-    setStatus(el.pwStatus, res.message, res.ok ? "ok" : "err");
-    if (res.ok) {
-      el.pwCurrent.value = "";
-      el.pwNew.value = "";
-      el.pwConfirm.value = "";
-    }
-  });
-
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && state.sid) {
       pollOnce();
@@ -2293,23 +2251,15 @@
     try {
       const res = await api(url);
       if (res && res.ok) {
-        await enterSession(res, stored.room, stored.view, stored.inChat, stored.consoleTab);
+        const savedView = storageGet(window.sessionStorage, STORE_VIEW) || storageGet(window.localStorage, STORE_VIEW);
+        const targetView = savedView || (res.role === "admin" ? "console" : "chat");
+        await enterSession(res, stored.room, targetView, stored.inChat, stored.consoleTab);
         return;
       }
       if (res && res._httpStatus === 401 && hadSid) {
         clearStoredSession(stored.sid);
       }
     } catch (_err) {}
-    if (storageGet(window.sessionStorage, STORE_MANUAL_LOGOUT) !== "1" && isHostBrowser()) {
-      try {
-        const hres = await api("/api/host-login", {});
-        if (hres && hres.ok) {
-          await enterSession(hres, "lab", "console", false, "overview");
-          return;
-        }
-      } catch (_err2) {}
-    }
-    el.hostAdminBtn.classList.toggle("hidden", !isHostBrowser());
     el.authScreen.classList.remove("hidden");
   }
 

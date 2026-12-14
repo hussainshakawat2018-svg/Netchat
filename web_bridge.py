@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import socket
+import socketserver
 import sys
 import threading
 from http.cookies import CookieError, SimpleCookie
@@ -9,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+SERVER_APP_NAME = "PortTalk"
+SERVER_VERSION = "2.0-host-admin"
 _BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 _WEB_DIR = _BASE_DIR / "web"
 _STATIC_ALLOWLIST = {
@@ -21,15 +25,30 @@ _STATIC_ALLOWLIST = {
 
 
 class _BridgeHTTPServer(ThreadingHTTPServer):
-    allow_reuse_address = True
+    allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
     daemon_threads = True
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
 
 
 class WebBridge:
-    def __init__(self, chat_server: Any, host: str = "0.0.0.0", port: int = 8080) -> None:
+    def __init__(
+        self,
+        chat_server: Any,
+        host: str = "0.0.0.0",
+        port: int = 8080,
+        is_admin_listener: bool = False,
+    ) -> None:
         self.chat_server = chat_server
         self.host = host
         self.port = port
+        self.is_admin_listener = is_admin_listener
         self._httpd: _BridgeHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -37,19 +56,14 @@ class WebBridge:
         if self._httpd is not None:
             return
         bridge = self
+        cookie_name = "porttalk_admin_sid" if self.is_admin_listener else "netchat_sid"
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: Any) -> None:
                 return
 
-            def _is_local_host_request(self) -> bool:
-                ip = self.client_address[0]
-                if ip not in ("127.0.0.1", "::1"):
-                    return False
-                if self.headers.get("X-Forwarded-For") or self.headers.get("X-Forwarded-Host"):
-                    return False
-                host_hdr = (self.headers.get("Host") or "").split(":")[0].strip().lower()
-                return host_hdr in ("127.0.0.1", "localhost", "::1", "")
+            def address_string(self) -> str:
+                return str(self.client_address[0])
 
             def _get_cookie_sid(self) -> str:
                 raw_cookie = self.headers.get("Cookie", "")
@@ -60,8 +74,33 @@ class WebBridge:
                     cookie.load(raw_cookie)
                 except CookieError:
                     return ""
-                morsel = cookie.get("netchat_sid")
+                morsel = cookie.get(cookie_name)
                 return morsel.value if morsel is not None else ""
+
+            def _check_admin_headers(self, is_post: bool) -> bool:
+                if not bridge.is_admin_listener:
+                    return True
+                if self.client_address[0] not in ("127.0.0.1", "::1"):
+                    return False
+                for h in ("X-Forwarded-For", "X-Forwarded-Host", "CF-Connecting-IP", "Forwarded"):
+                    if self.headers.get(h):
+                        return False
+                allowed_hosts = {f"127.0.0.1:{bridge.port}", f"localhost:{bridge.port}"}
+                host_val = (self.headers.get("Host") or "").strip().lower()
+                if host_val not in allowed_hosts:
+                    return False
+                allowed_origins = {f"http://127.0.0.1:{bridge.port}", f"http://localhost:{bridge.port}"}
+                origin = (self.headers.get("Origin") or "").strip().lower()
+                if origin:
+                    return origin in allowed_origins
+                if is_post:
+                    referer = (self.headers.get("Referer") or "").strip().lower()
+                    if referer and not (
+                        referer.startswith(f"http://127.0.0.1:{bridge.port}/")
+                        or referer.startswith(f"http://localhost:{bridge.port}/")
+                    ):
+                        return False
+                return True
 
             def _send_json(
                 self,
@@ -95,7 +134,34 @@ class WebBridge:
                     return {}
 
             def do_GET(self) -> None:
+                if not self._check_admin_headers(False):
+                    self._send_json(403, {"ok": False, "message": "Forbidden host or origin."})
+                    return
                 parsed = urlparse(self.path)
+                qs = parse_qs(parsed.query)
+
+                if parsed.path == "/host-auth":
+                    if not bridge.is_admin_listener:
+                        self._send_json(404, {"ok": False, "message": "Not found."})
+                        return
+                    token = qs.get("token", [""])[0]
+                    code, admin_sid, err = bridge.chat_server.exchange_host_token(token)
+                    if code != 200 or not admin_sid:
+                        self._send_json(403, {"ok": False, "message": err or "Forbidden."})
+                        return
+                    try:
+                        self.send_response(302)
+                        self.send_header("Location", "/")
+                        self.send_header(
+                            "Set-Cookie",
+                            f"{cookie_name}={admin_sid}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400",
+                        )
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                    except OSError:
+                        pass
+                    return
+
                 static_spec = _STATIC_ALLOWLIST.get(parsed.path)
                 if static_spec is not None:
                     filename, ctype = static_spec
@@ -115,26 +181,36 @@ class WebBridge:
                         pass
                     return
 
-                qs = parse_qs(parsed.query)
-                sid = qs.get("sid", [""])[0] or self._get_cookie_sid()
+                if parsed.path == "/api/health":
+                    self._send_json(
+                        200,
+                        {"ok": True, "app": SERVER_APP_NAME, "version": SERVER_VERSION},
+                    )
+                    return
+
+                on_admin = bridge.is_admin_listener
+                sid = self._get_cookie_sid() if on_admin else (qs.get("sid", [""])[0] or self._get_cookie_sid())
 
                 if parsed.path == "/api/poll":
-                    self._send_json(200, bridge.chat_server.handle_web_poll(sid))
+                    self._send_json(200, bridge.chat_server.handle_web_poll(sid, on_admin_listener=on_admin))
                 elif parsed.path == "/api/session":
-                    code, payload = bridge.chat_server.handle_web_session(sid)
+                    code, payload = bridge.chat_server.handle_web_session(sid, on_admin_listener=on_admin)
                     hdrs = None
-                    if code == 200 and sid:
+                    if code == 200 and sid and not on_admin:
                         hdrs = {
-                            "Set-Cookie": f"netchat_sid={sid}; Path=/; SameSite=Lax; Max-Age=86400"
+                            "Set-Cookie": f"{cookie_name}={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"
                         }
                     self._send_json(code, payload, hdrs)
                 elif parsed.path == "/api/accounts":
-                    self._send_json(200, bridge.chat_server.handle_web_accounts(sid))
+                    self._send_json(200, bridge.chat_server.handle_web_accounts(sid, on_admin_listener=on_admin))
                 elif parsed.path == "/api/urls":
-                    code, payload = bridge.chat_server.handle_web_urls(sid)
+                    if not on_admin:
+                        self._send_json(403, {"ok": False, "message": "Admin functions are only available on the local host admin panel."})
+                        return
+                    code, payload = bridge.chat_server.handle_web_urls(sid, on_admin_listener=True)
                     self._send_json(code, payload)
                 elif parsed.path == "/api/public-qr":
-                    code, png_bytes, err = bridge.chat_server.handle_web_public_qr(sid)
+                    code, png_bytes, err = bridge.chat_server.handle_web_public_qr(sid, on_admin_listener=on_admin)
                     if code != 200:
                         self._send_json(code, {"ok": False, "message": err})
                     else:
@@ -148,22 +224,29 @@ class WebBridge:
                         except OSError:
                             pass
                 elif parsed.path == "/api/rooms":
-                    code, payload = bridge.chat_server.handle_web_rooms(sid)
+                    code, payload = bridge.chat_server.handle_web_rooms(sid, on_admin_listener=on_admin)
                     self._send_json(code, payload)
                 elif parsed.path == "/api/room/messages":
                     room_id = qs.get("room", ["lab"])[0]
-                    code, payload = bridge.chat_server.handle_web_room_messages(sid, room_id)
+                    code, payload = bridge.chat_server.handle_web_room_messages(sid, room_id, on_admin_listener=on_admin)
                     self._send_json(code, payload)
                 else:
                     self._send_json(404, {"ok": False, "message": "Not found."})
 
             def do_POST(self) -> None:
+                if not self._check_admin_headers(True):
+                    self._send_json(403, {"ok": False, "message": "Forbidden host or origin."})
+                    return
                 parsed = urlparse(self.path)
                 data = self._read_json()
                 ip = self.client_address[0]
-                req_sid = str(data.get("sid", "")) or self._get_cookie_sid()
+                on_admin = bridge.is_admin_listener
+                req_sid = self._get_cookie_sid() if on_admin else (str(data.get("sid", "")) or self._get_cookie_sid())
 
                 if parsed.path == "/api/register":
+                    if on_admin:
+                        self._send_json(403, {"ok": False, "message": "Registration is disabled on admin panel."})
+                        return
                     res = bridge.chat_server.handle_web_register(
                         str(data.get("user", "")),
                         str(data.get("password", "")),
@@ -171,41 +254,33 @@ class WebBridge:
                     )
                     self._send_json(200, res)
                 elif parsed.path == "/api/login":
+                    if on_admin:
+                        self._send_json(403, {"ok": False, "message": "Use host token to sign in to admin panel."})
+                        return
                     res = bridge.chat_server.handle_web_login(
                         str(data.get("user", "")),
                         str(data.get("password", "")),
                         ip,
-                        self._is_local_host_request(),
                     )
                     hdrs = None
                     if res.get("ok") and res.get("sid"):
                         hdrs = {
-                            "Set-Cookie": f"netchat_sid={res['sid']}; Path=/; SameSite=Lax; Max-Age=86400"
+                            "Set-Cookie": f"{cookie_name}={res['sid']}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"
                         }
                     self._send_json(200, res, hdrs)
-                elif parsed.path == "/api/host-login":
-                    code, res = bridge.chat_server.handle_web_host_login(
-                        ip,
-                        self._is_local_host_request(),
-                    )
-                    hdrs = None
-                    if code == 200 and res.get("ok") and res.get("sid"):
-                        hdrs = {
-                            "Set-Cookie": f"netchat_sid={res['sid']}; Path=/; SameSite=Lax; Max-Age=86400"
-                        }
-                    self._send_json(code, res, hdrs)
                 elif parsed.path == "/api/logout":
-                    res = bridge.chat_server.handle_web_logout(req_sid)
+                    res = bridge.chat_server.handle_web_logout(req_sid, on_admin_listener=on_admin)
                     self._send_json(
                         200,
                         res,
-                        {"Set-Cookie": "netchat_sid=; Path=/; SameSite=Lax; Max-Age=0"},
+                        {"Set-Cookie": f"{cookie_name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"},
                     )
                 elif parsed.path == "/api/room/read":
                     code, res = bridge.chat_server.handle_web_room_read(
                         req_sid,
                         str(data.get("room", "lab") or "lab"),
                         data.get("last_id"),
+                        on_admin_listener=on_admin,
                     )
                     self._send_json(code, res)
                 elif parsed.path == "/api/chat":
@@ -213,6 +288,7 @@ class WebBridge:
                         req_sid,
                         str(data.get("text", "")),
                         str(data.get("room", "lab") or "lab"),
+                        on_admin_listener=on_admin,
                     )
                     self._send_json(code, res)
                 elif parsed.path == "/api/chat/delete":
@@ -220,12 +296,14 @@ class WebBridge:
                         req_sid,
                         str(data.get("room", "lab") or "lab"),
                         data.get("msg_id"),
+                        on_admin_listener=on_admin,
                     )
                     self._send_json(code, res)
                 elif parsed.path == "/api/room/delete":
                     code, res = bridge.chat_server.handle_web_delete_room(
                         req_sid,
                         str(data.get("room", "lab") or "lab"),
+                        on_admin_listener=on_admin,
                     )
                     self._send_json(code, res)
                 elif parsed.path == "/api/groups":
@@ -235,6 +313,7 @@ class WebBridge:
                         req_sid,
                         str(data.get("name", "")),
                         members,
+                        on_admin_listener=on_admin,
                     )
                     self._send_json(code, res)
                 elif parsed.path == "/api/groups/add":
@@ -242,12 +321,14 @@ class WebBridge:
                         req_sid,
                         str(data.get("room", "")),
                         str(data.get("user", "")),
+                        on_admin_listener=on_admin,
                     )
                     self._send_json(code, res)
                 elif parsed.path == "/api/groups/leave":
                     code, res = bridge.chat_server.handle_web_group_leave(
                         req_sid,
                         str(data.get("room", "")),
+                        on_admin_listener=on_admin,
                     )
                     self._send_json(code, res)
                 elif parsed.path == "/api/mod":
@@ -261,23 +342,32 @@ class WebBridge:
                         str(data.get("target", "")),
                         dur_val,
                         str(data.get("new_role", "user")),
+                        on_admin_listener=on_admin,
                     )
                     self._send_json(200, res)
                 elif parsed.path == "/api/public-url":
-                    code, payload = bridge.chat_server.handle_web_public_url(req_sid)
+                    if not on_admin:
+                        self._send_json(403, {"ok": False, "message": "Admin functions are only available on the local host admin panel."})
+                        return
+                    code, payload = bridge.chat_server.handle_web_public_url(req_sid, on_admin_listener=True)
                     self._send_json(code, payload)
                 elif parsed.path == "/api/password":
                     code, payload = bridge.chat_server.handle_web_password(
                         req_sid,
                         str(data.get("current_password", "")),
                         str(data.get("new_password", "")),
+                        on_admin_listener=on_admin,
                     )
                     self._send_json(code, payload)
                 elif parsed.path == "/api/burst":
+                    if not on_admin:
+                        self._send_json(403, {"ok": False, "message": "Admin functions are only available on the local host admin panel."})
+                        return
                     code, payload = bridge.chat_server.handle_web_burst(
                         req_sid,
                         str(data.get("mode", "")),
                         data.get("loss", 0),
+                        on_admin_listener=True,
                     )
                     self._send_json(code, payload)
                 else:
