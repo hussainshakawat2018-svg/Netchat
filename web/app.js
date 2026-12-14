@@ -7,6 +7,7 @@
   const STORE_VIEW = "netchat.view";
   const STORE_IN_CHAT = "netchat.inChat";
   const STORE_CONSOLE_TAB = "netchat.consoleTab";
+  const STORE_MANUAL_LOGOUT = "netchat.manualLogout";
 
   const state = {
     themePref: "system",
@@ -60,6 +61,7 @@
     authConfirm: document.getElementById("authConfirm"),
     authStatus: document.getElementById("authStatus"),
     authSubmit: document.getElementById("authSubmit"),
+    hostAdminBtn: document.getElementById("hostAdminBtn"),
 
     topNav: document.getElementById("topNav"),
     navBrand: document.getElementById("navBrand"),
@@ -88,6 +90,11 @@
     convOnlineDot: document.getElementById("convOnlineDot"),
     convTitle: document.getElementById("convTitle"),
     convSubtitle: document.getElementById("convSubtitle"),
+    deleteChatBtn: document.getElementById("deleteChatBtn"),
+    deleteChatConfirm: document.getElementById("deleteChatConfirm"),
+    deleteChatConfirmText: document.getElementById("deleteChatConfirmText"),
+    confirmDeleteChatYes: document.getElementById("confirmDeleteChatYes"),
+    confirmDeleteChatNo: document.getElementById("confirmDeleteChatNo"),
     connBadge: document.getElementById("connBadge"),
     msgList: document.getElementById("msgList"),
     mutedBanner: document.getElementById("mutedBanner"),
@@ -108,6 +115,9 @@
     copyUrlBtn: document.getElementById("copyUrlBtn"),
     copyPublicUrlBtn: document.getElementById("copyPublicUrlBtn"),
     publicUrlBtn: document.getElementById("publicUrlBtn"),
+    consoleQrBtn: document.getElementById("consoleQrBtn"),
+    consoleQrBox: document.getElementById("consoleQrBox"),
+    consoleQrImg: document.getElementById("consoleQrImg"),
     urlStatus: document.getElementById("urlStatus"),
 
     pwForm: document.getElementById("pwForm"),
@@ -163,6 +173,10 @@
     profileCloseBtn: document.getElementById("profileCloseBtn"),
     profileStatusLine: document.getElementById("profileStatusLine"),
     profileSinceLine: document.getElementById("profileSinceLine"),
+    profileQrBtn: document.getElementById("profileQrBtn"),
+    profileQrBox: document.getElementById("profileQrBox"),
+    profileQrImg: document.getElementById("profileQrImg"),
+    profileQrStatus: document.getElementById("profileQrStatus"),
     modPanel: document.getElementById("modPanel"),
     modUserSelect: document.getElementById("modUserSelect"),
     modDurSelect: document.getElementById("modDurSelect"),
@@ -448,6 +462,39 @@
     el.msgList.appendChild(spacer);
   }
 
+  function canDeleteMessage(mine, role) {
+    if (mine || state.role === "admin") return true;
+    return state.role === "moderator" && String(role || "user").toLowerCase() !== "admin";
+  }
+
+  function removeMessageNode(msgId) {
+    const numId = Number(msgId || 0);
+    if (!numId) return;
+    state.renderedMsgIds.delete(numId);
+    const node = el.msgList.querySelector(`.msg-item[data-msg-id="${numId}"]`);
+    if (node) {
+      node.remove();
+    }
+    renderSeenIndicator();
+  }
+
+  async function deleteSingleMessage(msgId, btn) {
+    if (!state.sid || !msgId) return;
+    if (btn) btn.disabled = true;
+    const res = await api("/api/chat/delete", {
+      sid: state.sid,
+      room: state.activeRoom,
+      msg_id: msgId
+    });
+    if (res.ok) {
+      removeMessageNode(msgId);
+      refreshRooms();
+    } else {
+      if (btn) btn.disabled = false;
+      appendSystemPill(res.message || "Could not delete message.", true, true);
+    }
+  }
+
   function appendChatBubble(sender, role, text, mine, animate, msgId) {
     const numId = Number(msgId || 0);
     if (numId > 0) {
@@ -457,19 +504,33 @@
     const stick = isNearBottom(el.msgList);
     const item = document.createElement("div");
     item.className = "msg-item " + (mine ? "mine" : "other") + (animate ? " in" : "");
-    if (mine && numId > 0) {
+    if (numId > 0) {
       item.dataset.msgId = String(numId);
     }
+
+    const head = document.createElement("div");
+    head.className = "msg-head";
 
     const who = document.createElement("div");
     who.className = "msg-who";
     who.textContent = mine ? "You" : (role && role !== "user" ? `${sender}, ${role}` : sender);
+    head.appendChild(who);
+
+    if (numId > 0 && canDeleteMessage(mine, role)) {
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "msg-del-btn";
+      delBtn.textContent = "Delete";
+      delBtn.setAttribute("aria-label", "Delete message");
+      delBtn.addEventListener("click", () => deleteSingleMessage(numId, delBtn));
+      head.appendChild(delBtn);
+    }
 
     const bubble = document.createElement("div");
     bubble.className = "msg-bubble";
     bubble.textContent = text;
 
-    item.appendChild(who);
+    item.appendChild(head);
     item.appendChild(bubble);
     el.msgList.appendChild(item);
 
@@ -617,7 +678,7 @@
     const query = (el.chatSearchInput.value || "").trim().toLowerCase();
     const list = state.rooms.length
       ? state.rooms
-      : [{ id: "lab", kind: "lab", name: "Lab room", online: true, last_message: null, unread: 0, sort_at: 0 }];
+      : [{ id: "lab", kind: "lab", name: "General", online: true, last_message: null, unread: 0, sort_at: 0 }];
 
     const filtered = query
       ? list.filter((r) => {
@@ -665,17 +726,40 @@
     });
   }
 
+  function hideDeleteChatConfirm() {
+    el.deleteChatConfirm.classList.add("hidden");
+  }
+
+  function updateDeleteChatButton() {
+    const rid = state.activeRoom;
+    if (rid === "lab") {
+      const canClear = state.role === "admin";
+      el.deleteChatBtn.textContent = "Clear";
+      el.deleteChatBtn.classList.toggle("hidden", !canClear);
+    } else if (rid.startsWith("dm:")) {
+      el.deleteChatBtn.textContent = "Delete";
+      el.deleteChatBtn.classList.remove("hidden");
+    } else if (rid.startsWith("grp:")) {
+      const grp = state.groups.find((g) => g.id === rid);
+      const canDel = Boolean(
+        grp && (state.role === "admin" || String(grp.creator || "").toLowerCase() === state.user.toLowerCase())
+      );
+      el.deleteChatBtn.textContent = "Delete";
+      el.deleteChatBtn.classList.toggle("hidden", !canDel);
+    } else {
+      el.deleteChatBtn.classList.add("hidden");
+    }
+  }
+
   function updateConvHeader() {
     const rid = state.activeRoom;
     if (rid === "lab") {
-      el.convAvatar.textContent = "L";
+      el.convAvatar.textContent = "G";
       el.convOnlineDot.classList.add("hidden");
-      el.convTitle.textContent = "Lab room";
+      el.convTitle.textContent = "General";
       el.convSubtitle.textContent = `${state.onlineUsers.length} online · Public channel`;
-      el.chatInput.placeholder = "Message Lab room";
-      return;
-    }
-    if (rid.startsWith("dm:")) {
+      el.chatInput.placeholder = "Message General";
+    } else if (rid.startsWith("dm:")) {
       const parts = rid.split(":");
       const selfLower = state.user.trim().toLowerCase();
       const peerKey = parts[1] === selfLower ? parts[2] : parts[1];
@@ -687,9 +771,7 @@
       el.convTitle.textContent = peerName;
       el.convSubtitle.textContent = isOn ? "Online · Direct message" : "Offline · Direct message";
       el.chatInput.placeholder = `Message ${peerName}`;
-      return;
-    }
-    if (rid.startsWith("grp:")) {
+    } else if (rid.startsWith("grp:")) {
       const grp = state.groups.find((g) => g.id === rid);
       if (!grp) {
         el.convAvatar.textContent = "G";
@@ -697,14 +779,15 @@
         el.convTitle.textContent = "Group";
         el.convSubtitle.textContent = "Group chat";
         el.chatInput.placeholder = "Message group";
-        return;
+      } else {
+        el.convAvatar.textContent = grp.name.slice(0, 1).toUpperCase();
+        el.convOnlineDot.classList.add("hidden");
+        el.convTitle.textContent = grp.name;
+        el.convSubtitle.textContent = `${grp.member_count} members · Tap for info`;
+        el.chatInput.placeholder = `Message ${grp.name}`;
       }
-      el.convAvatar.textContent = grp.name.slice(0, 1).toUpperCase();
-      el.convOnlineDot.classList.add("hidden");
-      el.convTitle.textContent = grp.name;
-      el.convSubtitle.textContent = `${grp.member_count} members · Tap for info`;
-      el.chatInput.placeholder = `Message ${grp.name}`;
     }
+    updateDeleteChatButton();
   }
 
   function updatePresenceState() {
@@ -745,6 +828,7 @@
   async function switchRoom(roomId) {
     state.activeRoom = roomId;
     state.roomReadBy = {};
+    hideDeleteChatConfirm();
     saveStoredNav();
     updateConvHeader();
     renderChatList();
@@ -809,6 +893,7 @@
   }
 
   function closeConversation(fromPopstate) {
+    hideDeleteChatConfirm();
     state.inConversation = false;
     el.chatView.classList.remove("in-conversation");
     updateTabBarVisibility();
@@ -816,6 +901,26 @@
     renderChatList();
     if (!fromPopstate && window.history && window.history.state && window.history.state.netchat === "conv") {
       window.history.back();
+    }
+  }
+
+  async function handleRoomCleared(roomId, removed) {
+    await refreshRooms();
+    if (roomId !== state.activeRoom) return;
+    hideDeleteChatConfirm();
+    if (removed) {
+      if (isDesktop()) {
+        await openConversation("lab", false);
+      } else {
+        state.activeRoom = "lab";
+        state.inConversation = false;
+        el.chatView.classList.remove("in-conversation");
+        updateTabBarVisibility();
+        saveStoredNav();
+        renderChatList();
+      }
+    } else {
+      clearMessagesPane();
     }
   }
 
@@ -1013,6 +1118,10 @@
     el.groupInfoSheet.classList.add("hidden");
     el.personSheet.classList.add("hidden");
     el.bannedSheet.classList.add("hidden");
+    if (was === "profile") {
+      clearQrBox(el.profileQrImg, el.profileQrBox);
+      setStatus(el.profileQrStatus, "", "muted");
+    }
     if (was === "person") {
       dockPersonActionsCard();
     }
@@ -1305,7 +1414,6 @@
 
     el.topNav.classList.toggle("hidden", !isAdmin);
     el.modPanel.classList.toggle("hidden", !isMod);
-    el.navBrand.textContent = (state.user || "A").slice(0, 1).toUpperCase();
     el.navIdentity.textContent = state.user;
     updateTabBarVisibility();
 
@@ -1456,6 +1564,53 @@
     }
   }
 
+  function clearQrBox(imgEl, boxEl) {
+    boxEl.classList.add("hidden");
+    if (imgEl.dataset.blobUrl) {
+      URL.revokeObjectURL(imgEl.dataset.blobUrl);
+      delete imgEl.dataset.blobUrl;
+    }
+    imgEl.removeAttribute("src");
+  }
+
+  async function generatePublicQr(imgEl, boxEl, statusEl, btnEl) {
+    if (!state.sid) return;
+    btnEl.disabled = true;
+    setStatus(statusEl, "Generating QR code...", "muted");
+    try {
+      const resp = await fetch(`/api/public-qr?sid=${encodeURIComponent(state.sid)}&t=${Date.now()}`, {
+        credentials: "same-origin",
+        cache: "no-store"
+      });
+      if (!resp.ok) {
+        let msg = "No active public link yet.";
+        try {
+          const data = await resp.json();
+          if (data && data.message) msg = data.message;
+        } catch (_e) {}
+        clearQrBox(imgEl, boxEl);
+        setStatus(statusEl, msg, "err");
+        return;
+      }
+      const blob = await resp.blob();
+      clearQrBox(imgEl, boxEl);
+      const url = URL.createObjectURL(blob);
+      imgEl.dataset.blobUrl = url;
+      imgEl.src = url;
+      boxEl.classList.remove("hidden");
+      setStatus(statusEl, "Public link QR code ready.", "ok");
+    } catch (_err) {
+      clearQrBox(imgEl, boxEl);
+      setStatus(statusEl, "Could not generate QR code.", "err");
+    } finally {
+      if (btnEl === el.consoleQrBtn) {
+        btnEl.disabled = !state.publicUrlActive;
+      } else {
+        btnEl.disabled = false;
+      }
+    }
+  }
+
   function setPublicLinkUI(url) {
     if (url) {
       state.publicUrlActive = true;
@@ -1464,6 +1619,7 @@
       el.copyPublicUrlBtn.disabled = false;
       el.publicUrlBtn.textContent = "Public link active";
       el.publicUrlBtn.disabled = true;
+      el.consoleQrBtn.disabled = false;
     } else {
       state.publicUrlActive = false;
       el.consolePublicUrlText.textContent = "Not created yet";
@@ -1471,6 +1627,8 @@
       el.copyPublicUrlBtn.disabled = true;
       el.publicUrlBtn.textContent = "Create public link";
       el.publicUrlBtn.disabled = false;
+      el.consoleQrBtn.disabled = true;
+      clearQrBox(el.consoleQrImg, el.consoleQrBox);
     }
   }
 
@@ -1504,6 +1662,9 @@
     state.pendingBanTarget = "";
     setPublicLinkUI("");
     setStatus(el.urlStatus, "", "muted");
+    clearQrBox(el.profileQrImg, el.profileQrBox);
+    setStatus(el.profileQrStatus, "", "muted");
+    hideDeleteChatConfirm();
     closeSheet(true);
     el.chatView.classList.remove("in-conversation");
     if (state.pollTimer) {
@@ -1562,6 +1723,14 @@
             state.roomReadBy[ev.user] = Math.max(prevR, Number(ev.last_read_id || 0));
             renderSeenIndicator();
           }
+        } else if (ev.type === "chat_deleted") {
+          if ((ev.room || "lab") === state.activeRoom) {
+            removeMessageNode(ev.msg_id);
+          }
+          needRoomsRefresh = true;
+        } else if (ev.type === "chat_cleared") {
+          handleRoomCleared(ev.room || "lab", Boolean(ev.removed));
+          needRoomsRefresh = true;
         } else if (ev.type === "system") {
           const evRoom = ev.room || "lab";
           const viewingRoom =
@@ -1714,10 +1883,27 @@
       return;
     }
 
-    await enterSession(res, "lab", "chat", false, "overview");
+    storageRemove(window.sessionStorage, STORE_MANUAL_LOGOUT);
+    await enterSession(res, "lab", res.role === "admin" ? "console" : "chat", false, "overview");
+  });
+
+  function isHostBrowser() {
+    return location.hostname === "127.0.0.1" || location.hostname === "localhost";
+  }
+
+  el.hostAdminBtn.addEventListener("click", async () => {
+    storageRemove(window.sessionStorage, STORE_MANUAL_LOGOUT);
+    setStatus(el.authStatus, "Opening Host Admin...", "muted");
+    const res = await api("/api/host-login", {});
+    if (!res || !res.ok) {
+      setStatus(el.authStatus, (res && res.message) || "Host admin login unavailable.", "err");
+      return;
+    }
+    await enterSession(res, "lab", "console", false, "overview");
   });
 
   async function doLogout() {
+    storageSet(window.sessionStorage, STORE_MANUAL_LOGOUT, "1");
     closeSheet(false);
     if (state.sid) {
       try {
@@ -1725,6 +1911,7 @@
       } catch (_e) {}
     }
     el.authPass.value = "";
+    el.hostAdminBtn.classList.toggle("hidden", !isHostBrowser());
     resetToAuth("Logged out.", false);
   }
 
@@ -1771,6 +1958,30 @@
   });
 
   el.convBackBtn.addEventListener("click", () => closeConversation(false));
+  el.deleteChatBtn.addEventListener("click", () => {
+    const rid = state.activeRoom;
+    if (rid === "lab") {
+      el.deleteChatConfirmText.textContent = "Clear all messages in General?";
+    } else if (rid.startsWith("grp:")) {
+      el.deleteChatConfirmText.textContent = "Delete this group for all members?";
+    } else {
+      el.deleteChatConfirmText.textContent = "Delete this entire conversation?";
+    }
+    el.deleteChatConfirm.classList.remove("hidden");
+  });
+  el.confirmDeleteChatNo.addEventListener("click", hideDeleteChatConfirm);
+  el.confirmDeleteChatYes.addEventListener("click", async () => {
+    const rid = state.activeRoom;
+    el.confirmDeleteChatYes.disabled = true;
+    const res = await api("/api/room/delete", { sid: state.sid, room: rid });
+    el.confirmDeleteChatYes.disabled = false;
+    hideDeleteChatConfirm();
+    if (!res.ok) {
+      appendSystemPill(res.message || "Could not delete chat.", true, true);
+      return;
+    }
+    await handleRoomCleared(rid, Boolean(res.removed));
+  });
   el.convTitleBtn.addEventListener("click", async () => {
     if (!state.activeRoom.startsWith("grp:")) return;
     await refreshRooms();
@@ -1980,6 +2191,14 @@
     }
   });
 
+  el.consoleQrBtn.addEventListener("click", () => {
+    generatePublicQr(el.consoleQrImg, el.consoleQrBox, el.urlStatus, el.consoleQrBtn);
+  });
+
+  el.profileQrBtn.addEventListener("click", () => {
+    generatePublicQr(el.profileQrImg, el.profileQrBox, el.profileQrStatus, el.profileQrBtn);
+  });
+
   async function runAdminMod(action, newRole) {
     const target = state.selectedPerson;
     if (!target) {
@@ -2081,6 +2300,16 @@
         clearStoredSession(stored.sid);
       }
     } catch (_err) {}
+    if (storageGet(window.sessionStorage, STORE_MANUAL_LOGOUT) !== "1" && isHostBrowser()) {
+      try {
+        const hres = await api("/api/host-login", {});
+        if (hres && hres.ok) {
+          await enterSession(hres, "lab", "console", false, "overview");
+          return;
+        }
+      } catch (_err2) {}
+    }
+    el.hostAdminBtn.classList.toggle("hidden", !isHostBrowser());
     el.authScreen.classList.remove("hidden");
   }
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,12 +9,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-_WEB_DIR = Path(__file__).resolve().parent / "web"
+_BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+_WEB_DIR = _BASE_DIR / "web"
 _STATIC_ALLOWLIST = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/logo.png": ("logo.png", "image/png"),
 }
 
 
@@ -38,6 +41,15 @@ class WebBridge:
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: Any) -> None:
                 return
+
+            def _is_local_host_request(self) -> bool:
+                ip = self.client_address[0]
+                if ip not in ("127.0.0.1", "::1"):
+                    return False
+                if self.headers.get("X-Forwarded-For") or self.headers.get("X-Forwarded-Host"):
+                    return False
+                host_hdr = (self.headers.get("Host") or "").split(":")[0].strip().lower()
+                return host_hdr in ("127.0.0.1", "localhost", "::1", "")
 
             def _get_cookie_sid(self) -> str:
                 raw_cookie = self.headers.get("Cookie", "")
@@ -121,6 +133,20 @@ class WebBridge:
                 elif parsed.path == "/api/urls":
                     code, payload = bridge.chat_server.handle_web_urls(sid)
                     self._send_json(code, payload)
+                elif parsed.path == "/api/public-qr":
+                    code, png_bytes, err = bridge.chat_server.handle_web_public_qr(sid)
+                    if code != 200:
+                        self._send_json(code, {"ok": False, "message": err})
+                    else:
+                        try:
+                            self.send_response(200)
+                            self.send_header("Content-Type", "image/png")
+                            self.send_header("Content-Length", str(len(png_bytes)))
+                            self.send_header("Cache-Control", "no-store")
+                            self.end_headers()
+                            self.wfile.write(png_bytes)
+                        except OSError:
+                            pass
                 elif parsed.path == "/api/rooms":
                     code, payload = bridge.chat_server.handle_web_rooms(sid)
                     self._send_json(code, payload)
@@ -149,6 +175,7 @@ class WebBridge:
                         str(data.get("user", "")),
                         str(data.get("password", "")),
                         ip,
+                        self._is_local_host_request(),
                     )
                     hdrs = None
                     if res.get("ok") and res.get("sid"):
@@ -156,6 +183,17 @@ class WebBridge:
                             "Set-Cookie": f"netchat_sid={res['sid']}; Path=/; SameSite=Lax; Max-Age=86400"
                         }
                     self._send_json(200, res, hdrs)
+                elif parsed.path == "/api/host-login":
+                    code, res = bridge.chat_server.handle_web_host_login(
+                        ip,
+                        self._is_local_host_request(),
+                    )
+                    hdrs = None
+                    if code == 200 and res.get("ok") and res.get("sid"):
+                        hdrs = {
+                            "Set-Cookie": f"netchat_sid={res['sid']}; Path=/; SameSite=Lax; Max-Age=86400"
+                        }
+                    self._send_json(code, res, hdrs)
                 elif parsed.path == "/api/logout":
                     res = bridge.chat_server.handle_web_logout(req_sid)
                     self._send_json(
@@ -174,6 +212,19 @@ class WebBridge:
                     code, res = bridge.chat_server.handle_web_chat(
                         req_sid,
                         str(data.get("text", "")),
+                        str(data.get("room", "lab") or "lab"),
+                    )
+                    self._send_json(code, res)
+                elif parsed.path == "/api/chat/delete":
+                    code, res = bridge.chat_server.handle_web_delete_message(
+                        req_sid,
+                        str(data.get("room", "lab") or "lab"),
+                        data.get("msg_id"),
+                    )
+                    self._send_json(code, res)
+                elif parsed.path == "/api/room/delete":
+                    code, res = bridge.chat_server.handle_web_delete_room(
+                        req_sid,
                         str(data.get("room", "lab") or "lab"),
                     )
                     self._send_json(code, res)

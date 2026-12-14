@@ -10,6 +10,7 @@ import urllib.request
 from pathlib import Path
 
 from crypto_utils import decrypt_message, encrypt_message
+from qr_utils import make_qr_png
 from server import ChatServer, extract_public_url
 
 
@@ -359,13 +360,18 @@ def test_auth_moderation_and_protocols() -> None:
                 return data
 
             code, hdrs, html = http_get_raw("/")
-            assert code == 200 and "NetChat" in html
+            assert code == 200 and "PortTalk" in html
             assert hdrs.get("Cache-Control") == "no-store"
 
             css_code, css_hdrs, css_body = http_get_raw("/app.css")
             assert css_code == 200 and "text/css" in css_hdrs.get("Content-Type", "") and "--bg:#0C111B" in css_body
             js_code, js_hdrs, js_body = http_get_raw("/app.js")
             assert js_code == 200 and "javascript" in js_hdrs.get("Content-Type", "") and "pollOnce" in js_body
+            with urllib.request.urlopen(base_url + "/logo.png", timeout=3.0) as logo_resp:
+                logo_bytes = logo_resp.read()
+                assert logo_resp.status == 200
+                assert "image/png" in logo_resp.headers.get("Content-Type", "")
+                assert logo_bytes.startswith(b"\x89PNG") and len(logo_bytes) > 100
 
             trav_code, _th, _tb = http_get_raw("/../server.py")
             assert trav_code == 404
@@ -474,8 +480,41 @@ def test_auth_moderation_and_protocols() -> None:
             urls_json = json.loads(urls_raw)
             assert urls_code == 200 and urls_json["ok"] is True and urls_json["tcp_port"] == srv.tcp_port
 
-            pub_refused_code, pub_refused = http_post_raw("/api/public-url", {"sid": asid})
-            assert pub_refused_code == 400 and "default admin password" in pub_refused["message"].lower()
+            assert http_get_raw(f"/api/urls?sid={wsid}")[0] == 403
+            assert http_post_raw("/api/public-url", {"sid": wsid})[0] == 403
+            assert http_get_raw(f"/api/public-qr?sid={wsid}")[0] == 400
+            assert make_qr_png("https://demo123.lhr.life").startswith(b"\x89PNG")
+            srv.public_url = "https://demo123.lhr.life"
+            try:
+                for qsid in (wsid, asid):
+                    with urllib.request.urlopen(base_url + f"/api/public-qr?sid={qsid}", timeout=3.0) as qr_resp:
+                        qr_bytes = qr_resp.read()
+                        assert qr_resp.status == 200
+                        assert "image/png" in qr_resp.headers.get("Content-Type", "")
+                        assert qr_bytes.startswith(b"\x89PNG") and len(qr_bytes) > 100
+            finally:
+                srv.public_url = ""
+
+            remote_host_code, remote_host_res = http_post_raw(
+                "/api/host-login", {}, headers={"X-Forwarded-For": "203.0.113.10"}
+            )
+            assert remote_host_code == 403 and remote_host_res["ok"] is False
+            remote_admin_res = http_post_full(
+                "/api/login",
+                {"user": "admin", "password": "admin123"},
+                headers={"X-Forwarded-For": "203.0.113.10"},
+            )[2]
+            assert remote_admin_res["ok"] is False and "host pc" in remote_admin_res["message"].lower()
+            remote_user_res = http_post_full(
+                "/api/login",
+                {"user": "webuser", "password": "web456"},
+                headers={"X-Forwarded-For": "203.0.113.10"},
+            )[2]
+            assert remote_user_res["ok"] is True
+
+            host_code, host_hdrs, host_res = http_post_full("/api/host-login", {})
+            assert host_code == 200 and host_res["ok"] is True and host_res["role"] == "admin"
+            assert f"netchat_sid={host_res['sid']}" in host_hdrs.get("Set-Cookie", "")
 
             admin_pw_code, admin_pw_res = http_post_raw(
                 "/api/password", {"sid": asid, "current_password": "admin123", "new_password": "newadmin99"}
@@ -550,6 +589,7 @@ def test_auth_moderation_and_protocols() -> None:
             rooms_u2 = json.loads(http_get(f"/api/rooms?sid={sid2}")[1])["rooms"]
             rooms_wu = json.loads(http_get(f"/api/rooms?sid={wsid}")[1])["rooms"]
             lab_u2 = [r for r in rooms_u2 if r["id"] == "lab"][0]
+            assert lab_u2["name"] == "General"
             assert lab_u2["last_message"] is not None
             assert not str(lab_u2["last_message"]["text"]).startswith("ENC$")
             assert lab_u2["last_message"]["at"] > 0
@@ -579,6 +619,45 @@ def test_auth_moderation_and_protocols() -> None:
             leave_res = http_post_raw("/api/groups/leave", {"sid": sid3, "room": gid})
             assert leave_res[0] == 200 and leave_res[1]["ok"] is True
             assert http_get_raw(f"/api/room/messages?sid={sid3}&room={gid}")[0] == 403
+
+            assert http_post_raw("/api/chat", {"sid": wsid, "text": "Temp DM delete me", "room": dm_id})[0] == 200
+            dm_msgs_del = json.loads(http_get_raw(f"/api/room/messages?sid={wsid}&room={dm_id}")[2])["messages"]
+            temp_dm_mid = [m["id"] for m in dm_msgs_del if m.get("body") == "Temp DM delete me"][-1]
+            http_get(f"/api/poll?sid={sid2}")
+            assert http_post_raw("/api/chat/delete", {"sid": sid2, "room": dm_id, "msg_id": temp_dm_mid})[0] == 403
+            del_dm_msg_res = http_post_raw("/api/chat/delete", {"sid": wsid, "room": dm_id, "msg_id": temp_dm_mid})
+            assert del_dm_msg_res[0] == 200 and del_dm_msg_res[1]["ok"] is True
+            u2_del_ev = json.loads(http_get(f"/api/poll?sid={sid2}")[1])["events"]
+            assert any(ev.get("type") == "chat_deleted" and ev.get("room") == dm_id and ev.get("msg_id") == temp_dm_mid for ev in u2_del_ev)
+            dm_msgs_after = json.loads(http_get_raw(f"/api/room/messages?sid={wsid}&room={dm_id}")[2])["messages"]
+            assert not any(m.get("id") == temp_dm_mid for m in dm_msgs_after)
+
+            wu_lab_mids = [m["id"] for m in lab_msgs_data if m.get("sender") == "webuser"]
+            assert len(wu_lab_mids) > 0
+            assert http_post_raw("/api/chat/delete", {"sid": asid, "room": "lab", "msg_id": wu_lab_mids[0]})[0] == 200
+
+            dm_del_room = "dm:user3:webuser"
+            assert http_post_raw("/api/chat", {"sid": wsid, "text": "Delete whole DM", "room": dm_del_room})[0] == 200
+            http_get(f"/api/poll?sid={wsid}")
+            del_room_res = http_post_raw("/api/room/delete", {"sid": sid3, "room": dm_del_room})
+            assert del_room_res[0] == 200 and del_room_res[1]["removed"] is True
+            assert not any(r["id"] == dm_del_room for r in json.loads(http_get(f"/api/rooms?sid={sid3}")[1])["rooms"])
+            wu_clear_ev = json.loads(http_get(f"/api/poll?sid={wsid}")[1])["events"]
+            assert any(ev.get("type") == "chat_cleared" and ev.get("room") == dm_del_room and ev.get("removed") is True for ev in wu_clear_ev)
+
+            grp_del_create = http_post_raw("/api/groups", {"sid": wsid, "name": "Temp Delete Group", "members": ["user2"]})
+            assert grp_del_create[0] == 200
+            gid_del = grp_del_create[1]["group"]["id"]
+            assert http_post_raw("/api/room/delete", {"sid": sid2, "room": gid_del})[0] == 403
+            grp_del_res = http_post_raw("/api/room/delete", {"sid": wsid, "room": gid_del})
+            assert grp_del_res[0] == 200 and grp_del_res[1]["removed"] is True
+            assert not any(r["id"] == gid_del for r in json.loads(http_get(f"/api/rooms?sid={sid2}")[1])["rooms"])
+
+            assert http_post_raw("/api/room/delete", {"sid": wsid, "room": "lab"})[0] == 403
+            lab_clear_res = http_post_raw("/api/room/delete", {"sid": asid, "room": "lab"})
+            assert lab_clear_res[0] == 200 and lab_clear_res[1]["removed"] is False
+            assert json.loads(http_get_raw(f"/api/room/messages?sid={wsid}&room=lab")[2])["messages"] == []
+            assert http_post_raw("/api/chat", {"sid": asid, "text": "Post-clear lab message", "room": "lab"})[0] == 200
 
             assert http_post("/api/mod", {"sid": asid, "action": "mute", "target": "webuser", "duration": 60})["ok"] is True
             assert http_post_raw("/api/chat", {"sid": wsid, "text": "Muted DM", "room": dm_id})[0] == 403

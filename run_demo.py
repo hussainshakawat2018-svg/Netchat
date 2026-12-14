@@ -48,6 +48,30 @@ def open_app_window(url: str) -> None:
 
 
 def main() -> None:
+    if getattr(sys, "frozen", False):
+        from server import ChatServer
+
+        server = None
+        if not is_tcp_open("127.0.0.1", 5000):
+            server = ChatServer(host="0.0.0.0", tcp_port=5000, udp_port=5001, http_port=8080)
+            server.start()
+            if not wait_for_tcp("127.0.0.1", 5000, timeout=6.0) or not wait_for_tcp("127.0.0.1", 8080, timeout=6.0):
+                print("Failed to start server on ports 5000 / 8080!")
+                server.stop()
+                sys.exit(1)
+        open_app_window("http://127.0.0.1:8080")
+        print("PortTalk is running at http://127.0.0.1:8080")
+        print("Close this window or press Ctrl+C to stop the server.")
+        if server is not None:
+            try:
+                while server.running:
+                    time.sleep(0.5)
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.stop()
+        return
+
     py = sys.executable
     use_tk = "--tk" in sys.argv[1:]
     server_proc = None
@@ -72,7 +96,7 @@ def main() -> None:
         return
 
     open_app_window("http://127.0.0.1:8080")
-    print("NetChat Suite Liquid-Glass UI opened at http://127.0.0.1:8080")
+    print("PortTalk Liquid-Glass UI opened at http://127.0.0.1:8080")
     print("Press Ctrl+C to stop the server.")
     if server_proc is not None:
         try:

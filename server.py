@@ -7,6 +7,7 @@ import re
 import secrets
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -15,6 +16,7 @@ from typing import Any
 
 from auth_store import AuthStore, format_remaining
 from crypto_utils import decrypt_message, encrypt_message
+from qr_utils import make_qr_png
 from web_bridge import WebBridge
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[mK]")
@@ -73,7 +75,12 @@ class ChatServer:
         self.lan_ip = get_lan_ip()
         self.public_url = ""
 
-        resolved_db = Path(db_path) if db_path else (Path(__file__).resolve().parent / "users_db.json")
+        default_dir = (
+            Path(sys.executable).resolve().parent
+            if getattr(sys, "frozen", False)
+            else Path(__file__).resolve().parent
+        )
+        resolved_db = Path(db_path) if db_path else (default_dir / "users_db.json")
         self.sessions_path = resolved_db.parent / "sessions_db.json"
         self.chat_db_path = resolved_db.parent / "chat_db.json"
         self.auth = AuthStore(resolved_db)
@@ -753,13 +760,12 @@ class ChatServer:
             self._log(f"[REGISTER FAILED] '{req_user}' from {ip} (Web): {text}")
         return {"ok": ok, "message": text, "user": req_user}
 
-    def handle_web_login(self, username: str, password: str, ip: str) -> dict[str, Any]:
-        req_user = (username or "").strip()
-        ok, text, acct = self.auth.authenticate(req_user, password)
-        if not ok or acct is None:
-            self._log(f"[AUTH FAILED] '{req_user}' from {ip} (Web): {text}")
-            return {"ok": False, "message": text}
-
+    def _create_web_session(
+        self,
+        acct: dict[str, Any],
+        ip: str,
+        log_tag: str = "WEB LOGIN",
+    ) -> dict[str, Any]:
         canonical_user = acct["username"]
         old_sock = self._find_client_sock(canonical_user)
         if old_sock is not None:
@@ -767,11 +773,13 @@ class ChatServer:
 
         sid = secrets.token_hex(16)
         now = time.time()
+        log_entries: list[str] = []
         initial_events: deque[dict[str, Any]] = deque(maxlen=200)
         initial_events.append(self._presence_payload())
         if acct["role"] == "admin":
             with self.log_lock:
-                initial_events.append({"type": "server_log_history", "entries": list(self.log_history)})
+                log_entries = list(self.log_history)
+            initial_events.append({"type": "server_log_history", "entries": list(log_entries)})
 
         with self.web_lock:
             self.web_sessions[sid] = {
@@ -796,14 +804,46 @@ class ChatServer:
             }
         )
         self._push_accounts_to_staff()
-        self._log(f"[WEB LOGIN] {canonical_user} ({acct['role']}) from {ip}")
+        self._log(f"[{log_tag}] {canonical_user} ({acct['role']}) from {ip}")
         return {
             "ok": True,
             "sid": sid,
             "user": canonical_user,
             "role": acct["role"],
             "created_at": acct.get("created_at", now),
+            "joined_at": now,
+            "log_history": log_entries,
         }
+
+    def handle_web_login(
+        self,
+        username: str,
+        password: str,
+        ip: str,
+        is_local_host: bool = True,
+    ) -> dict[str, Any]:
+        req_user = (username or "").strip()
+        ok, text, acct = self.auth.authenticate(req_user, password)
+        if not ok or acct is None:
+            self._log(f"[AUTH FAILED] '{req_user}' from {ip} (Web): {text}")
+            return {"ok": False, "message": text}
+        if acct["role"] == "admin" and not is_local_host:
+            msg = "Admin login is only allowed on the host PC."
+            self._log(f"[AUTH FAILED] '{req_user}' from {ip} (Web): {msg}")
+            return {"ok": False, "message": msg}
+        return self._create_web_session(acct, ip)
+
+    def handle_web_host_login(self, ip: str, is_local_host: bool) -> tuple[int, dict[str, Any]]:
+        if not is_local_host:
+            return 403, {"ok": False, "message": "Host admin access is only available on the server PC."}
+        admin_acct = None
+        for acct in self.auth.list_accounts():
+            if acct.get("role") == "admin":
+                admin_acct = acct
+                break
+        if admin_acct is None:
+            return 500, {"ok": False, "message": "Admin account not found."}
+        return 200, self._create_web_session(admin_acct, ip, log_tag="HOST ADMIN")
 
     def handle_web_logout(self, sid: str) -> dict[str, Any]:
         removed_user = ""
@@ -983,7 +1023,7 @@ class ChatServer:
                 {
                     "id": "lab",
                     "kind": "lab",
-                    "name": "Lab room",
+                    "name": "General",
                     "online": True,
                     "last_message": lab_last,
                     "unread": lab_unread,
@@ -1402,6 +1442,156 @@ class ChatServer:
 
         return 400, {"ok": False, "message": "Unknown room."}
 
+    def _push_web_room_notice(self, event: dict[str, Any], target_keys: set[str] | None) -> None:
+        with self.web_lock:
+            for sess in self.web_sessions.values():
+                if not sess.get("kicked"):
+                    if target_keys is None or sess["user"].lower() in target_keys:
+                        sess["events"].append(dict(event))
+
+    def handle_web_delete_message(self, sid: str, room_id: str, msg_id: Any) -> tuple[int, dict[str, Any]]:
+        code, snap, err = self._require_web_session(sid, admin_only=False)
+        if code != 200 or snap is None:
+            return code, {"ok": False, "message": err}
+        try:
+            mid = int(msg_id)
+        except (TypeError, ValueError):
+            mid = 0
+        if mid <= 0:
+            return 400, {"ok": False, "message": "Invalid message ID."}
+
+        rid = (room_id or "lab").strip()
+        caller_key = snap["user"].lower()
+        caller_role = str(snap.get("role", "user")).lower()
+        canon_rid = rid
+        target_keys: set[str] | None = None
+
+        if rid == "lab":
+            canon_rid = "lab"
+        elif rid.startswith("dm:"):
+            parts = rid.split(":")
+            if len(parts) != 3 or not parts[1] or not parts[2] or parts[1] == parts[2]:
+                return 400, {"ok": False, "message": "Invalid DM room."}
+            if caller_key not in (parts[1], parts[2]):
+                return 403, {"ok": False, "message": "Access denied to private messages."}
+            canon_rid = dm_room_id(parts[1], parts[2])
+            target_keys = {parts[1], parts[2]}
+        elif rid.startswith("grp:"):
+            with self.rooms_lock:
+                grp = self.groups.get(rid)
+                if grp is None:
+                    return 404, {"ok": False, "message": "Group not found."}
+                if caller_key not in grp["members"]:
+                    return 403, {"ok": False, "message": "You are not a member of this group."}
+                target_keys = set(grp["members"])
+        else:
+            return 400, {"ok": False, "message": "Unknown room."}
+
+        with self.rooms_lock:
+            hist = self.room_history.get(canon_rid)
+            if not hist:
+                return 404, {"ok": False, "message": "Message not found."}
+            target_item: dict[str, Any] | None = None
+            for m in hist:
+                if int(m.get("id", 0) or 0) == mid and m.get("type") == "chat":
+                    target_item = m
+                    break
+            if target_item is None:
+                return 404, {"ok": False, "message": "Message not found."}
+            is_owner = str(target_item.get("sender", "")).lower() == caller_key
+            sender_role = str(target_item.get("role", "user")).lower()
+            allowed = is_owner or caller_role == "admin" or (
+                caller_role == "moderator" and sender_role != "admin"
+            )
+            if not allowed:
+                return 403, {"ok": False, "message": "You can only delete your own messages."}
+            self.room_history[canon_rid] = deque(
+                [m for m in hist if int(m.get("id", 0) or 0) != mid],
+                maxlen=120,
+            )
+
+        self._save_chat_db()
+        self._push_web_room_notice(
+            {"type": "chat_deleted", "room": canon_rid, "msg_id": mid, "by": snap["user"]},
+            target_keys,
+        )
+        self._push_rooms_to_users(target_keys)
+        self._log(f"[CHAT DELETE] {snap['user']} deleted msg#{mid} in {canon_rid}")
+        return 200, {"ok": True, "room": canon_rid, "msg_id": mid}
+
+    def handle_web_delete_room(self, sid: str, room_id: str) -> tuple[int, dict[str, Any]]:
+        code, snap, err = self._require_web_session(sid, admin_only=False)
+        if code != 200 or snap is None:
+            return code, {"ok": False, "message": err}
+
+        rid = (room_id or "lab").strip()
+        caller_key = snap["user"].lower()
+        caller_role = str(snap.get("role", "user")).lower()
+        canon_rid = rid
+        target_keys: set[str] | None = None
+        removed = False
+
+        if rid == "lab":
+            if caller_role != "admin":
+                return 403, {"ok": False, "message": "Only admins can clear General."}
+            with self.rooms_lock:
+                self.room_history["lab"] = deque(maxlen=120)
+                for rmap in self.read_receipts.values():
+                    rmap.pop("lab", None)
+            canon_rid = "lab"
+            self._log(f"[CHAT CLEAR] {snap['user']} cleared General")
+        elif rid.startswith("dm:"):
+            parts = rid.split(":")
+            if len(parts) != 3 or not parts[1] or not parts[2] or parts[1] == parts[2]:
+                return 400, {"ok": False, "message": "Invalid DM room."}
+            if caller_key not in (parts[1], parts[2]):
+                return 403, {"ok": False, "message": "Access denied to private messages."}
+            canon_rid = dm_room_id(parts[1], parts[2])
+            target_keys = {parts[1], parts[2]}
+            with self.rooms_lock:
+                self.dm_pairs.pop(canon_rid, None)
+                self.room_history.pop(canon_rid, None)
+                for rmap in self.read_receipts.values():
+                    rmap.pop(canon_rid, None)
+            removed = True
+            self._log(f"[CHAT DELETE] {snap['user']} deleted DM {canon_rid}")
+        elif rid.startswith("grp:"):
+            gname = ""
+            with self.rooms_lock:
+                grp = self.groups.get(rid)
+                if grp is None:
+                    return 404, {"ok": False, "message": "Group not found."}
+                if caller_key not in grp["members"]:
+                    return 403, {"ok": False, "message": "You are not a member of this group."}
+                if caller_role != "admin" and str(grp.get("creator", "")).lower() != caller_key:
+                    return 403, {
+                        "ok": False,
+                        "message": "Only the group creator or an admin can delete this group.",
+                    }
+                target_keys = set(grp["members"])
+                gname = grp["name"]
+                self.groups.pop(rid, None)
+                self.room_history.pop(rid, None)
+                for rmap in self.read_receipts.values():
+                    rmap.pop(rid, None)
+            removed = True
+            self._log(f"[GROUP DELETE] {snap['user']} deleted group '{gname}' ({rid})")
+        else:
+            return 400, {"ok": False, "message": "Unknown room."}
+
+        self._save_chat_db()
+        self._push_web_room_notice(
+            {"type": "chat_cleared", "room": canon_rid, "removed": removed, "by": snap["user"]},
+            target_keys,
+        )
+        self._push_rooms_to_users(target_keys)
+        return 200, {
+            "ok": True,
+            "room": canon_rid,
+            "removed": removed,
+            "message": "Chat deleted." if removed else "Chat history cleared.",
+        }
+
     def handle_web_accounts(self, sid: str) -> dict[str, Any]:
         with self.web_lock:
             sess = self.web_sessions.get(sid)
@@ -1460,15 +1650,19 @@ class ChatServer:
         code, _snap, err = self._require_web_session(sid, admin_only=True)
         if code != 200:
             return code, {"ok": False, "message": err}
-        if self.auth.uses_default_admin_password():
-            return 400, {
-                "ok": False,
-                "message": "Change the default admin password before creating a public link.",
-            }
         if self.public_url:
             return 200, {"ok": True, "public_url": self.public_url, "message": "Public link is active."}
         self.start_public_tunnel()
         return 200, {"ok": True, "public_url": self.public_url, "message": "Creating public link..."}
+
+    def handle_web_public_qr(self, sid: str) -> tuple[int, bytes, str]:
+        code, _snap, err = self._require_web_session(sid, admin_only=False)
+        if code != 200:
+            return code, b"", err
+        pub = self.public_url
+        if not pub:
+            return 400, b"", "No active public link yet. Ask the admin to create a public link."
+        return 200, make_qr_png(pub), ""
 
     def handle_web_password(self, sid: str, current_password: str, new_password: str) -> tuple[int, dict[str, Any]]:
         code, snap, err = self._require_web_session(sid, admin_only=False)
@@ -1883,7 +2077,7 @@ class ChatServer:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="NetChat Suite Dual TCP/UDP + Web Server")
+    parser = argparse.ArgumentParser(description="PortTalk Dual TCP/UDP + Web Server")
     parser.add_argument("--host", default="0.0.0.0", help="Bind IP address (default: 0.0.0.0)")
     parser.add_argument("--tcp-port", type=int, default=5000, help="TCP port (default: 5000)")
     parser.add_argument("--udp-port", type=int, default=5001, help="UDP port (default: 5001)")
