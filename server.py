@@ -1924,7 +1924,11 @@ class ChatServer:
         pub = self.public_url
         if not pub:
             return 400, b"", "No active public link yet. Ask the admin to create a public link."
-        return 200, make_qr_png(pub), ""
+        try:
+            png_bytes = make_qr_png(pub)
+        except ValueError as exc:
+            return 400, b"", str(exc)
+        return 200, png_bytes, ""
 
     def handle_web_password(
         self,

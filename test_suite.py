@@ -4,12 +4,15 @@ import json
 import random
 import re
 import socket
+import struct
 import tempfile
 import time
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
+import qr_utils
 from auth_store import AuthStore
 from crypto_utils import decrypt_message, encrypt_message
 from qr_utils import make_qr_png
@@ -558,14 +561,16 @@ def test_auth_moderation_and_protocols() -> None:
                     qr_bytes = qr_resp.read()
                     assert qr_resp.status == 200
                     assert "image/png" in qr_resp.headers.get("Content-Type", "")
-                    assert qr_bytes.startswith(b"\x89PNG") and len(qr_bytes) > 100
+                    assert _decode_qr_png(qr_bytes) == "https://demo123.lhr.life"
                 q_adm_req = urllib.request.Request(
-                    admin_url + "/api/public-qr",
+                    admin_url + "/api/public-qr?sid=host-cookie",
                     headers={"Cookie": f"porttalk_admin_sid={admin_cookie}"},
                     method="GET",
                 )
                 with urllib.request.urlopen(q_adm_req, timeout=3.0) as qr_adm_resp:
-                    assert qr_adm_resp.status == 200 and qr_adm_resp.read().startswith(b"\x89PNG")
+                    qr_adm_bytes = qr_adm_resp.read()
+                    assert qr_adm_resp.status == 200
+                    assert _decode_qr_png(qr_adm_bytes) == "https://demo123.lhr.life"
             finally:
                 srv.public_url = ""
 
@@ -913,9 +918,192 @@ def test_migration_and_busy_port() -> None:
     print("[PASS] 6. Legacy migration, admin removal preserving users, and exclusive port bind checks")
 
 
+def _parse_png_matrix(png_bytes: bytes, scale: int = 8, border: int = 4) -> list[list[int]]:
+    assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    pos = 8
+    width = 0
+    height = 0
+    idat_parts: list[bytes] = []
+    saw_iend = False
+    while pos < len(png_bytes):
+        length = struct.unpack(">I", png_bytes[pos:pos + 4])[0]
+        tag = png_bytes[pos + 4:pos + 8]
+        chunk_data = png_bytes[pos + 8:pos + 8 + length]
+        crc_actual = struct.unpack(">I", png_bytes[pos + 8 + length:pos + 12 + length])[0]
+        assert (zlib.crc32(tag + chunk_data) & 0xFFFFFFFF) == crc_actual
+        pos += 12 + length
+        if tag == b"IHDR":
+            width, height, bit_depth, color_type, comp, flt, inter = struct.unpack(">IIBBBBB", chunk_data)
+            assert width == height and bit_depth == 8 and color_type == 0
+            assert (comp, flt, inter) == (0, 0, 0)
+        elif tag == b"IDAT":
+            idat_parts.append(chunk_data)
+        elif tag == b"IEND":
+            saw_iend = True
+            break
+    assert saw_iend and width > 0
+    raw = zlib.decompress(b"".join(idat_parts))
+    stride = width + 1
+    assert len(raw) == height * stride
+    size = width // scale - 2 * border
+    assert size in (21, 25, 29, 33, 37, 41)
+    for r_px in range(height):
+        assert raw[r_px * stride] == 0
+    for r_px in range(border * scale):
+        assert all(raw[r_px * stride + 1 + c_px] == 0xFF for c_px in range(width))
+        assert all(raw[(height - 1 - r_px) * stride + 1 + c_px] == 0xFF for c_px in range(width))
+    matrix: list[list[int]] = []
+    for r in range(size):
+        row: list[int] = []
+        r_px = (border + r) * scale + scale // 2
+        for c_px in range(border * scale):
+            assert raw[r_px * stride + 1 + c_px] == 0xFF
+            assert raw[r_px * stride + 1 + (width - 1 - c_px)] == 0xFF
+        for c in range(size):
+            c_px = (border + c) * scale + scale // 2
+            px = raw[r_px * stride + 1 + c_px]
+            assert px in (0x00, 0xFF)
+            row.append(1 if px == 0x00 else 0)
+        matrix.append(row)
+    return matrix
+
+
+def _decode_qr_png(png_bytes: bytes, scale: int = 8, border: int = 4) -> str:
+    grid = _parse_png_matrix(png_bytes, scale=scale, border=border)
+    size = len(grid)
+    ver = (size - 17) // 4
+    spec_size, num_blocks, data_per_block, ecc_len, align = qr_utils._VERSIONS[ver]
+    assert spec_size == size
+
+    for i in range(8, size - 8):
+        expected = 1 if i % 2 == 0 else 0
+        assert grid[6][i] == expected and grid[i][6] == expected
+    assert grid[4 * ver + 9][8] == 1
+
+    c1 = (
+        (8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8),
+        (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8),
+    )
+    fmt1 = 0
+    for r, c in c1:
+        fmt1 = (fmt1 << 1) | grid[r][c]
+    fmt2 = 0
+    for i in range(7):
+        fmt2 = (fmt2 << 1) | grid[size - 1 - i][8]
+    for i in range(7, 15):
+        fmt2 = (fmt2 << 1) | grid[8][size - 15 + i]
+    assert fmt1 == fmt2, f"Format copies differ: {fmt1:015b} vs {fmt2:015b}"
+
+    unmasked = fmt1 ^ 0x5412
+    data5 = unmasked >> 10
+    bch = data5 << 10
+    for shift in range(4, -1, -1):
+        if bch & (1 << (shift + 10)):
+            bch ^= 0x537 << shift
+    assert ((data5 << 10) | bch) == unmasked, f"Invalid BCH format: {unmasked:015b}"
+    ec_bits = (data5 >> 3) & 3
+    mask = data5 & 7
+    assert ec_bits == 0b01
+
+    reserved = [[False] * size for _ in range(size)]
+    for fr0, fc0 in ((0, 0), (0, size - 7), (size - 7, 0)):
+        for dr in range(-1, 8):
+            for dc in range(-1, 8):
+                rr, cc = fr0 + dr, fc0 + dc
+                if 0 <= rr < size and 0 <= cc < size:
+                    reserved[rr][cc] = True
+    for ar in align:
+        for ac in align:
+            if not reserved[ar][ac]:
+                for dr in range(-2, 3):
+                    for dc in range(-2, 3):
+                        reserved[ar + dr][ac + dc] = True
+    for i in range(8, size - 8):
+        reserved[6][i] = True
+        reserved[i][6] = True
+    reserved[4 * ver + 9][8] = True
+    for i in range(9):
+        reserved[8][i] = True
+        reserved[i][8] = True
+    for i in range(size - 8, size):
+        reserved[8][i] = True
+    for i in range(size - 7, size):
+        reserved[i][8] = True
+
+    bits: list[int] = []
+    up = True
+    col = size - 1
+    while col > 0:
+        if col == 6:
+            col -= 1
+        rows = range(size - 1, -1, -1) if up else range(size)
+        for r in rows:
+            for dc in (0, -1):
+                c = col + dc
+                if not reserved[r][c]:
+                    b = grid[r][c] ^ (1 if qr_utils._mask_match(mask, r, c) else 0)
+                    bits.append(b)
+        col -= 2
+        up = not up
+
+    total_cw = num_blocks * (data_per_block + ecc_len)
+    codewords = [sum(bits[i * 8 + j] << (7 - j) for j in range(8)) for i in range(total_cw)]
+
+    data_blocks: list[list[int]] = [[] for _ in range(num_blocks)]
+    ecc_blocks: list[list[int]] = [[] for _ in range(num_blocks)]
+    idx = 0
+    for _ in range(data_per_block):
+        for blk in range(num_blocks):
+            data_blocks[blk].append(codewords[idx])
+            idx += 1
+    for _ in range(ecc_len):
+        for blk in range(num_blocks):
+            ecc_blocks[blk].append(codewords[idx])
+            idx += 1
+
+    for blk in range(num_blocks):
+        full = data_blocks[blk] + ecc_blocks[blk]
+        for root_exp in range(ecc_len):
+            x = qr_utils._EXP[root_exp]
+            val = 0
+            for coef in full:
+                val = qr_utils._gf_mul(val, x) ^ coef
+            assert val == 0, f"RS syndrome non-zero for v{ver} blk {blk}"
+
+    all_data = [b for blk in data_blocks for b in blk]
+    dbits = [(b >> s) & 1 for b in all_data for s in range(7, -1, -1)]
+    mode = sum(dbits[j] << (3 - j) for j in range(4))
+    assert mode == 4
+    n = sum(dbits[4 + j] << (7 - j) for j in range(8))
+    out_bytes = bytes(sum(dbits[12 + i * 8 + j] << (7 - j) for j in range(8)) for i in range(n))
+    return out_bytes.decode("utf-8")
+
+
+def test_qr_code_roundtrip() -> None:
+    samples = [
+        "https://a.co",
+        "https://demo-short.lhr.life",
+        "https://short-url.trycloudflare.com",
+        "https://recommendation-workstation-rice-hoped.trycloudflare.com",
+        "https://very-long-subdomain-example-testing-version-five-capacity.trycloudflare.com",
+        "https://" + ("a" * 95) + ".trycloudflare.com",
+    ]
+    for url in samples:
+        png = make_qr_png(url)
+        decoded = _decode_qr_png(png)
+        assert decoded == url, f"Decoded QR mismatch: {decoded!r} != {url!r}"
+    try:
+        make_qr_png("https://" + ("x" * 140))
+        raise AssertionError("Oversized QR URL should fail")
+    except ValueError:
+        pass
+    print("[PASS] 7. QR PNG encoder: ISO/IEC 18004 format bits, RS syndromes, and PNG-to-text roundtrip across V1-V6")
+
+
 if __name__ == "__main__":
     test_crypto()
     test_auth_moderation_and_protocols()
     test_public_url_parser()
     test_migration_and_busy_port()
+    test_qr_code_roundtrip()
     print("ALL TESTS PASSED SUCCESSFULLY.")

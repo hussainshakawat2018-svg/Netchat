@@ -150,12 +150,12 @@ def _apply_format(grid: list[list[int]], mask: int) -> None:
         (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8),
     )
     for i, (r, c) in enumerate(c1):
-        grid[r][c] = (fmt >> i) & 1
+        grid[r][c] = (fmt >> (14 - i)) & 1
 
     for i in range(7):
-        grid[size - 1 - i][8] = (fmt >> i) & 1
+        grid[size - 1 - i][8] = (fmt >> (14 - i)) & 1
     for i in range(7, 15):
-        grid[8][size - 15 + i] = (fmt >> i) & 1
+        grid[8][size - 15 + i] = (fmt >> (14 - i)) & 1
 
 
 def _mask_match(mask: int, r: int, c: int) -> bool:
