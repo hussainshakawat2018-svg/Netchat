@@ -1242,7 +1242,7 @@
     el.adminDurWrap.classList.remove("hidden");
     el.adminModButtons.classList.remove("hidden");
 
-    el.actKickBtn.disabled = !selAcct.online;
+    el.actKickBtn.disabled = false;
 
     el.actSuspendBtn.textContent = isSusp ? "Unsuspend" : "Suspend";
     el.actSuspendBtn.dataset.action = isSusp ? "unsuspend" : "suspend";

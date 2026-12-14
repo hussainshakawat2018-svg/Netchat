@@ -590,7 +590,9 @@ def test_auth_moderation_and_protocols() -> None:
             mod_kick_u2 = [m for m in c_mod.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
             assert mod_kick_u2["ok"] is True
             assert any(ev.get("type") == "kicked" for ev in json.loads(http_get(f"/api/poll?sid={sid2}")[1])["events"])
+            assert http_post("/api/mod", {"sid": asid, "action": "kick", "target": "user2"})["ok"] is True
             sid2 = http_post("/api/login", {"user": "user2", "password": "u2pass"})["sid"]
+            assert sid2
 
             ban_web_res = http_post("/api/mod", {"sid": asid, "action": "ban", "target": "webuser"})
             assert ban_web_res["ok"] is True
