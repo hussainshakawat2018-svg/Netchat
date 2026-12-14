@@ -697,6 +697,23 @@ select:focus-visible{
   color:var(--ok);
   word-break:break-all;
 }
+.link-box{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:10px 12px;
+  background:var(--seg-bg);
+  border:1px solid var(--border);
+  border-radius:var(--r-avatar);
+}
+.link-box .console-url{
+  flex:1;
+  min-width:0;
+}
+.console-url.is-empty{
+  color:var(--muted);
+}
 
 .overview-grid{
   display:grid;

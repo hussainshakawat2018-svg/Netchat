@@ -106,6 +106,7 @@
     consoleUrlText: document.getElementById("consoleUrlText"),
     consolePublicUrlText: document.getElementById("consolePublicUrlText"),
     copyUrlBtn: document.getElementById("copyUrlBtn"),
+    copyPublicUrlBtn: document.getElementById("copyPublicUrlBtn"),
     publicUrlBtn: document.getElementById("publicUrlBtn"),
     urlStatus: document.getElementById("urlStatus"),
 
@@ -1455,6 +1456,24 @@
     }
   }
 
+  function setPublicLinkUI(url) {
+    if (url) {
+      state.publicUrlActive = true;
+      el.consolePublicUrlText.textContent = url;
+      el.consolePublicUrlText.classList.remove("is-empty");
+      el.copyPublicUrlBtn.disabled = false;
+      el.publicUrlBtn.textContent = "Public link active";
+      el.publicUrlBtn.disabled = true;
+    } else {
+      state.publicUrlActive = false;
+      el.consolePublicUrlText.textContent = "Not created yet";
+      el.consolePublicUrlText.classList.add("is-empty");
+      el.copyPublicUrlBtn.disabled = true;
+      el.publicUrlBtn.textContent = "Create public link";
+      el.publicUrlBtn.disabled = false;
+    }
+  }
+
   async function refreshUrls() {
     if (!state.sid || state.role !== "admin") return;
     const res = await api(`/api/urls?sid=${encodeURIComponent(state.sid)}`);
@@ -1462,13 +1481,7 @@
     el.consolePorts.textContent = `Running: TCP ${res.tcp_port}, UDP ${res.udp_port}, web ${res.http_port}`;
     const lan = res.lan_url || res.local_url;
     if (lan) el.consoleUrlText.textContent = lan;
-    if (res.public_url) {
-      state.publicUrlActive = true;
-      el.consolePublicUrlText.textContent = res.public_url;
-      el.consolePublicUrlText.classList.remove("hidden");
-      el.publicUrlBtn.textContent = "Public link active";
-      el.publicUrlBtn.disabled = true;
-    }
+    setPublicLinkUI(res.public_url || "");
   }
 
   function resetToAuth(msg, isError) {
@@ -1489,6 +1502,8 @@
     state.allLogs = [];
     state.selectedPerson = "";
     state.pendingBanTarget = "";
+    setPublicLinkUI("");
+    setStatus(el.urlStatus, "", "muted");
     closeSheet(true);
     el.chatView.classList.remove("in-conversation");
     if (state.pollTimer) {
@@ -1576,18 +1591,10 @@
           const lan = ev.lan_url || ev.local_url;
           if (lan) el.consoleUrlText.textContent = lan;
           if (ev.public_url) {
-            state.publicUrlActive = true;
-            el.consolePublicUrlText.textContent = ev.public_url;
-            el.consolePublicUrlText.classList.remove("hidden");
-            el.publicUrlBtn.textContent = "Public link active";
-            el.publicUrlBtn.disabled = true;
+            setPublicLinkUI(ev.public_url);
             setStatus(el.urlStatus, `Public link ready: ${ev.public_url}`, "ok");
           } else if (state.publicUrlActive) {
-            state.publicUrlActive = false;
-            el.consolePublicUrlText.textContent = "";
-            el.consolePublicUrlText.classList.add("hidden");
-            el.publicUrlBtn.textContent = "Create public link";
-            el.publicUrlBtn.disabled = false;
+            setPublicLinkUI("");
             setStatus(el.urlStatus, "Public link disconnected. Click to create a new link.", "muted");
           }
         } else if (ev.type === "kicked") {
@@ -1936,17 +1943,26 @@
     setStatus(el.burstResult, summary, res.lost > 0 ? "muted" : "ok");
   });
 
-  el.copyUrlBtn.addEventListener("click", async () => {
-    const url = (el.consolePublicUrlText.classList.contains("hidden")
-      ? el.consoleUrlText.textContent
-      : el.consolePublicUrlText.textContent).trim();
+  async function copyUrlText(url, label) {
     if (!url) return;
     try {
       await navigator.clipboard.writeText(url);
-      setStatus(el.urlStatus, "Link copied to clipboard.", "ok");
+      setStatus(el.urlStatus, `${label} copied to clipboard.`, "ok");
     } catch (_e) {
-      setStatus(el.urlStatus, `Copy this link: ${url}`, "muted");
+      setStatus(el.urlStatus, `Copy this ${label.toLowerCase()}: ${url}`, "muted");
     }
+  }
+
+  el.copyUrlBtn.addEventListener("click", () => {
+    const url = el.consoleUrlText.textContent.trim();
+    if (!url || url === "Loading...") return;
+    copyUrlText(url, "LAN link");
+  });
+
+  el.copyPublicUrlBtn.addEventListener("click", () => {
+    if (!state.publicUrlActive) return;
+    const url = el.consolePublicUrlText.textContent.trim();
+    copyUrlText(url, "Public link");
   });
 
   el.publicUrlBtn.addEventListener("click", async () => {
@@ -1957,10 +1973,7 @@
       return;
     }
     if (res.public_url) {
-      el.consolePublicUrlText.textContent = res.public_url;
-      el.consolePublicUrlText.classList.remove("hidden");
-      el.publicUrlBtn.textContent = "Public link active";
-      el.publicUrlBtn.disabled = true;
+      setPublicLinkUI(res.public_url);
       setStatus(el.urlStatus, `Public link ready: ${res.public_url}`, "ok");
     } else {
       setStatus(el.urlStatus, res.message || "Creating public link...", "muted");
