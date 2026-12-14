@@ -17,7 +17,7 @@
       if (meta) meta.setAttribute("content", resolved === "light" ? "#EEF1F6" : "#0C111B");
     })();
   </script>
-  <link rel="stylesheet" href="/app.css?v=3">
+  <link rel="stylesheet" href="/app.css?v=4">
 </head>
 <body>
   <div class="bg-stage">
@@ -180,8 +180,11 @@
           <div class="people-split">
             <div class="glass people-list-panel">
               <div class="row-between">
-                <h2>People</h2>
-                <span id="peopleCountBadge" class="muted">0 accounts</span>
+                <div class="row">
+                  <h2>People</h2>
+                  <span id="peopleCountBadge" class="muted">0 accounts</span>
+                </div>
+                <button type="button" id="openBannedBtn" class="btn-secondary btn-compact">Banned (0)</button>
               </div>
               <input id="peopleSearchInput" type="search" aria-label="Search accounts" placeholder="Search people">
               <div id="peopleList" class="people-scroll"></div>
@@ -205,6 +208,7 @@
                   </select>
                 </div>
                 <div id="adminModButtons" class="row">
+                  <button type="button" id="actKickBtn" class="btn-secondary">Kick</button>
                   <button type="button" id="actSuspendBtn" class="btn-secondary">Suspend</button>
                   <button type="button" id="actMuteBtn" class="btn-secondary">Mute</button>
                   <button type="button" id="actRoleBtn" class="btn-secondary">Give mod</button>
@@ -320,6 +324,7 @@
             <option value="86400">24 hours</option>
           </select>
           <div class="row">
+            <button type="button" id="modKickBtn" class="btn-secondary" style="flex:1">Kick</button>
             <button type="button" id="modSuspendBtn" class="btn-danger" style="flex:1">Suspend</button>
             <button type="button" id="modUnsuspendBtn" class="btn-secondary" style="flex:1">Unsuspend</button>
           </div>
@@ -384,9 +389,22 @@
       <div id="personSheet" class="sheet-card hidden">
         <div id="personActionsSlotSheet"></div>
       </div>
+
+      <div id="bannedSheet" class="sheet-card hidden">
+        <div class="row-between">
+          <div>
+            <h2>Banned members</h2>
+            <div class="muted">Hidden from all users and active People list.</div>
+          </div>
+          <button type="button" id="bannedCloseBtn" class="btn-secondary btn-compact">Done</button>
+        </div>
+        <input id="bannedSearchInput" type="search" aria-label="Search banned members" placeholder="Search banned members">
+        <div id="bannedList" class="sheet-list"></div>
+        <div id="bannedStatus" class="muted" aria-live="polite"></div>
+      </div>
     </div>
   </div>
 
-  <script src="/app.js?v=4"></script>
+  <script src="/app.js?v=5"></script>
 </body>
 </html>

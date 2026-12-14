@@ -667,11 +667,13 @@ class ChatServer:
         target_sock = self._find_client_sock(target_name)
         target_sids = self._find_web_sids(target_name)
 
-        if action in ("ban", "suspend"):
+        if action in ("ban", "suspend", "kick"):
             if target_sock is not None:
                 self._kick_user_socket(target_sock, result_msg)
             for target_sid in target_sids:
                 self._kick_web_session(target_sid, result_msg)
+        if action in ("ban", "unban"):
+            self._push_rooms_to_users()
         elif action in ("mute", "unmute"):
             if target_sock is not None:
                 self._send_tcp(target_sock, {"type": "mod_notice", "text": f"🛡️ {result_msg}"})
@@ -891,6 +893,22 @@ class ChatServer:
         }
         return last_msg, unread
 
+    def _room_read_map_locked(
+        self,
+        rid: str,
+        display_map: dict[str, str],
+        acct_map: dict[str, dict[str, Any]],
+    ) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for ukey, rmap in self.read_receipts.items():
+            acct = acct_map.get(ukey)
+            if acct is not None and acct.get("banned"):
+                continue
+            val = int(rmap.get(rid, 0) or 0)
+            if val > 0:
+                out[display_map.get(ukey, ukey)] = val
+        return out
+
     def _account_display_map(self) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
         accounts = self.auth.list_accounts()
         with self.lock:
@@ -918,7 +936,7 @@ class ChatServer:
         users = [
             {"username": a["username"], "role": a["role"], "online": a["online"]}
             for k, a in acct_map.items()
-            if k != self_key
+            if k != self_key and not a.get("banned")
         ]
         users.sort(key=lambda u: (not u["online"], u["username"].lower()))
 
@@ -941,8 +959,11 @@ class ChatServer:
             for rid, (ka, kb) in self.dm_pairs.items():
                 if self_key in (ka, kb):
                     peer_key = kb if self_key == ka else ka
+                    peer_acct = acct_map.get(peer_key, {})
+                    if peer_acct.get("banned"):
+                        continue
                     peer_name = display_map.get(peer_key, peer_key)
-                    peer_online = bool(acct_map.get(peer_key, {}).get("online", False))
+                    peer_online = bool(peer_acct.get("online", False))
                     last_msg, unread = self._room_summary_locked(rid, self_key)
                     dm_obj = {
                         "id": rid,
@@ -966,8 +987,12 @@ class ChatServer:
                     )
             for grp in self.groups.values():
                 if self_key in grp["members"]:
+                    active_members = [
+                        m for m in grp["members"]
+                        if not acct_map.get(m, {}).get("banned")
+                    ]
                     member_names = sorted(
-                        [display_map.get(m, m) for m in grp["members"]],
+                        [display_map.get(m, m) for m in active_members],
                         key=str.lower,
                     )
                     last_msg, unread = self._room_summary_locked(grp["id"], self_key)
@@ -1009,11 +1034,11 @@ class ChatServer:
         if len(gname) < 2 or len(gname) > 32:
             return 400, {"ok": False, "message": "Group name must be 2-32 characters."}
 
-        display_map, _ = self._account_display_map()
+        display_map, acct_map = self._account_display_map()
         member_keys: set[str] = {snap["user"].lower()}
         for m in members or []:
             mk = str(m).strip().lower()
-            if mk and mk in display_map:
+            if mk and mk in display_map and not acct_map.get(mk, {}).get("banned"):
                 member_keys.add(mk)
 
         gid = f"grp:{secrets.token_hex(4)}"
@@ -1056,9 +1081,11 @@ class ChatServer:
             return code, {"ok": False, "message": err}
         rid = (room_id or "").strip()
         target_key = (target_user or "").strip().lower()
-        display_map, _ = self._account_display_map()
+        display_map, acct_map = self._account_display_map()
         if target_key not in display_map:
             return 404, {"ok": False, "message": "User not found."}
+        if acct_map.get(target_key, {}).get("banned"):
+            return 400, {"ok": False, "message": "Cannot add a banned user."}
 
         caller_key = snap["user"].lower()
         with self.rooms_lock:
@@ -1135,6 +1162,7 @@ class ChatServer:
         caller_key = snap["user"].lower()
         canon_rid = rid
 
+        target_keys: set[str] | None = None
         if rid == "lab":
             canon_rid = "lab"
         elif rid.startswith("dm:"):
@@ -1147,6 +1175,7 @@ class ChatServer:
             if parts[1] not in display_map or parts[2] not in display_map:
                 return 404, {"ok": False, "message": "DM recipient not found."}
             canon_rid = dm_room_id(parts[1], parts[2])
+            target_keys = {parts[1], parts[2]}
         elif rid.startswith("grp:"):
             with self.rooms_lock:
                 grp = self.groups.get(rid)
@@ -1154,6 +1183,7 @@ class ChatServer:
                     return 404, {"ok": False, "message": "Group not found."}
                 if caller_key not in grp["members"]:
                     return 403, {"ok": False, "message": "You are not a member of this group."}
+                target_keys = set(grp["members"])
         else:
             return 400, {"ok": False, "message": "Unknown room."}
 
@@ -1169,9 +1199,22 @@ class ChatServer:
                 except (TypeError, ValueError):
                     pass
             ureads = self.read_receipts.setdefault(caller_key, {})
-            new_val = max(int(ureads.get(canon_rid, 0)), target_id)
+            prev_val = int(ureads.get(canon_rid, 0))
+            new_val = max(prev_val, target_id)
             ureads[canon_rid] = new_val
-        self._save_chat_db()
+        if new_val > prev_val:
+            self._save_chat_db()
+            receipt_ev = {
+                "type": "read_receipt",
+                "room": canon_rid,
+                "user": snap["user"],
+                "last_read_id": new_val,
+            }
+            with self.web_lock:
+                for sess in self.web_sessions.values():
+                    if not sess.get("kicked"):
+                        if target_keys is None or sess["user"].lower() in target_keys:
+                            sess["events"].append(dict(receipt_ev))
         return 200, {"ok": True, "room": canon_rid, "last_read_id": new_val}
 
     def handle_web_room_messages(self, sid: str, room_id: str) -> tuple[int, dict[str, Any]]:
@@ -1180,11 +1223,13 @@ class ChatServer:
             return code, {"ok": False, "message": err}
         rid = (room_id or "lab").strip()
         caller_key = snap["user"].lower()
+        display_map, acct_map = self._account_display_map()
 
         if rid == "lab":
             with self.rooms_lock:
                 msgs = list(self.room_history.get("lab", []))
-            return 200, {"ok": True, "room": "lab", "messages": msgs}
+                read_by = self._room_read_map_locked("lab", display_map, acct_map)
+            return 200, {"ok": True, "room": "lab", "messages": msgs, "read_by": read_by}
 
         if rid.startswith("dm:"):
             parts = rid.split(":")
@@ -1192,9 +1237,11 @@ class ChatServer:
                 return 400, {"ok": False, "message": "Invalid DM room."}
             if caller_key not in (parts[1], parts[2]):
                 return 403, {"ok": False, "message": "Access denied to private messages."}
-            display_map, _ = self._account_display_map()
             if parts[1] not in display_map or parts[2] not in display_map:
                 return 404, {"ok": False, "message": "DM recipient not found."}
+            peer_key = parts[2] if caller_key == parts[1] else parts[1]
+            if acct_map.get(peer_key, {}).get("banned"):
+                return 403, {"ok": False, "message": "This user is unavailable."}
             canon_rid = dm_room_id(parts[1], parts[2])
             a_key, b_key = sorted([parts[1], parts[2]])
             with self.rooms_lock:
@@ -1202,10 +1249,11 @@ class ChatServer:
                 if is_new_dm:
                     self.dm_pairs[canon_rid] = (a_key, b_key)
                 msgs = list(self.room_history.get(canon_rid, []))
+                read_by = self._room_read_map_locked(canon_rid, display_map, acct_map)
             if is_new_dm:
                 self._save_chat_db()
                 self._push_rooms_to_users({a_key, b_key})
-            return 200, {"ok": True, "room": canon_rid, "messages": msgs}
+            return 200, {"ok": True, "room": canon_rid, "messages": msgs, "read_by": read_by}
 
         if rid.startswith("grp:"):
             with self.rooms_lock:
@@ -1215,7 +1263,8 @@ class ChatServer:
                 if caller_key not in grp["members"]:
                     return 403, {"ok": False, "message": "You are not a member of this group."}
                 msgs = list(self.room_history.get(rid, []))
-            return 200, {"ok": True, "room": rid, "messages": msgs}
+                read_by = self._room_read_map_locked(rid, display_map, acct_map)
+            return 200, {"ok": True, "room": rid, "messages": msgs, "read_by": read_by}
 
         return 400, {"ok": False, "message": "Unknown room."}
 
@@ -1266,9 +1315,12 @@ class ChatServer:
                 return 400, {"ok": False, "message": "Invalid DM room."}
             if caller_key not in (parts[1], parts[2]):
                 return 403, {"ok": False, "message": "Access denied to private DM."}
-            display_map, _ = self._account_display_map()
+            display_map, acct_map = self._account_display_map()
             if parts[1] not in display_map or parts[2] not in display_map:
                 return 404, {"ok": False, "message": "Recipient account not found."}
+            peer_key_chk = parts[2] if caller_key == parts[1] else parts[1]
+            if acct_map.get(peer_key_chk, {}).get("banned"):
+                return 403, {"ok": False, "message": "This user is unavailable."}
             canon_rid = dm_room_id(parts[1], parts[2])
             a_key, b_key = sorted([parts[1], parts[2]])
             with self.rooms_lock:

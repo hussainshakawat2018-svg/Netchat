@@ -228,15 +228,15 @@ class AuthStore:
                 return False, "Permission denied: regular users cannot moderate.", None
 
             if actor_role == "moderator":
-                if action not in ("suspend", "unsuspend"):
-                    return False, "Permission denied: moderators can only suspend or unsuspend users.", None
+                if action not in ("suspend", "unsuspend", "kick"):
+                    return False, "Permission denied: moderators can only suspend, unsuspend, or kick users.", None
                 if target_role != "user":
-                    return False, "Permission denied: moderators can only suspend regular users.", None
+                    return False, "Permission denied: moderators can only act on regular users.", None
 
             elif actor_role == "admin":
                 if target_role == "admin":
                     return False, "Permission denied: cannot moderate another admin.", None
-                if action not in ("ban", "unban", "mute", "unmute", "suspend", "unsuspend", "set_role"):
+                if action not in ("ban", "unban", "mute", "unmute", "suspend", "unsuspend", "kick", "set_role"):
                     return False, f"Unknown moderation action: {action}", None
             else:
                 return False, "Permission denied.", None
@@ -261,6 +261,8 @@ class AuthStore:
             elif action == "unsuspend":
                 target["suspended_until"] = 0.0
                 msg = f"{t_name} was unsuspended by {a_name}."
+            elif action == "kick":
+                msg = f"{t_name} was kicked by {a_name}."
             elif action == "set_role":
                 if new_role not in ("user", "moderator"):
                     return False, "Role can only be set to 'user' or 'moderator'.", None

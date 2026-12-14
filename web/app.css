@@ -623,6 +623,16 @@ select:focus-visible{
   color:var(--on-primary);
   border-color:transparent;
 }
+.msg-receipt{
+  align-self:flex-end;
+  font-size:11px;
+  color:var(--muted);
+  margin:2px 8px 0;
+}
+.msg-receipt.seen{
+  color:var(--ok);
+  font-weight:600;
+}
 
 .sys-pill{
   align-self:center;

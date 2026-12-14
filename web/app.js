@@ -30,6 +30,7 @@
     rooms: [],
     dms: [],
     groups: [],
+    roomReadBy: {},
     allLogs: [],
     selectedPerson: "",
     pendingBanTarget: "",
@@ -113,6 +114,7 @@
     pwStatus: document.getElementById("pwStatus"),
 
     peopleCountBadge: document.getElementById("peopleCountBadge"),
+    openBannedBtn: document.getElementById("openBannedBtn"),
     peopleSearchInput: document.getElementById("peopleSearchInput"),
     peopleList: document.getElementById("peopleList"),
     personActionsSlotDesktop: document.getElementById("personActionsSlotDesktop"),
@@ -125,6 +127,7 @@
     adminDurWrap: document.getElementById("adminDurWrap"),
     adminDurSelect: document.getElementById("adminDurSelect"),
     adminModButtons: document.getElementById("adminModButtons"),
+    actKickBtn: document.getElementById("actKickBtn"),
     actSuspendBtn: document.getElementById("actSuspendBtn"),
     actMuteBtn: document.getElementById("actMuteBtn"),
     actRoleBtn: document.getElementById("actRoleBtn"),
@@ -160,6 +163,7 @@
     modPanel: document.getElementById("modPanel"),
     modUserSelect: document.getElementById("modUserSelect"),
     modDurSelect: document.getElementById("modDurSelect"),
+    modKickBtn: document.getElementById("modKickBtn"),
     modSuspendBtn: document.getElementById("modSuspendBtn"),
     modUnsuspendBtn: document.getElementById("modUnsuspendBtn"),
     modStatus: document.getElementById("modStatus"),
@@ -188,7 +192,12 @@
     groupActionStatus: document.getElementById("groupActionStatus"),
     groupLeaveBtn: document.getElementById("groupLeaveBtn"),
 
-    personSheet: document.getElementById("personSheet")
+    personSheet: document.getElementById("personSheet"),
+    bannedSheet: document.getElementById("bannedSheet"),
+    bannedCloseBtn: document.getElementById("bannedCloseBtn"),
+    bannedSearchInput: document.getElementById("bannedSearchInput"),
+    bannedList: document.getElementById("bannedList"),
+    bannedStatus: document.getElementById("bannedStatus")
   };
 
   function isDesktop() {
@@ -427,10 +436,13 @@
     el.msgList.appendChild(spacer);
   }
 
-  function appendChatBubble(sender, role, text, mine, animate) {
+  function appendChatBubble(sender, role, text, mine, animate, msgId) {
     const stick = isNearBottom(el.msgList);
     const item = document.createElement("div");
     item.className = "msg-item " + (mine ? "mine" : "other") + (animate ? " in" : "");
+    if (mine && msgId) {
+      item.dataset.msgId = String(msgId);
+    }
 
     const who = document.createElement("div");
     who.className = "msg-who";
@@ -448,6 +460,41 @@
       el.msgList.removeChild(el.msgList.children[1]);
     }
     if (stick || mine) {
+      el.msgList.scrollTop = el.msgList.scrollHeight;
+    }
+  }
+
+  function renderSeenIndicator() {
+    for (const old of Array.from(el.msgList.querySelectorAll(".msg-receipt"))) {
+      old.remove();
+    }
+    const mineNodes = Array.from(el.msgList.querySelectorAll(".msg-item.mine[data-msg-id]"));
+    if (!mineNodes.length) return;
+    const lastMine = mineNodes[mineNodes.length - 1];
+    const latestId = Number(lastMine.dataset.msgId || 0);
+    if (!latestId) return;
+
+    const selfLower = state.user.toLowerCase();
+    const readers = Object.entries(state.roomReadBy || {})
+      .filter(([u, rid]) => u.toLowerCase() !== selfLower && Number(rid || 0) >= latestId)
+      .map(([u]) => u)
+      .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+
+    const stick = isNearBottom(el.msgList);
+    const receipt = document.createElement("div");
+    receipt.className = "msg-receipt" + (readers.length ? " seen" : "");
+    if (!readers.length) {
+      receipt.textContent = "Sent";
+    } else if (state.activeRoom.startsWith("dm:")) {
+      receipt.textContent = "Seen";
+    } else {
+      receipt.textContent =
+        readers.length <= 3
+          ? `Seen by ${readers.join(", ")}`
+          : `Seen by ${readers.slice(0, 2).join(", ")} +${readers.length - 2}`;
+    }
+    lastMine.after(receipt);
+    if (stick) {
       el.msgList.scrollTop = el.msgList.scrollHeight;
     }
   }
@@ -675,6 +722,7 @@
 
   async function switchRoom(roomId) {
     state.activeRoom = roomId;
+    state.roomReadBy = {};
     saveStoredNav();
     updateConvHeader();
     renderChatList();
@@ -687,6 +735,7 @@
     }
     const resolvedRoom = res.room || roomId;
     state.activeRoom = resolvedRoom;
+    state.roomReadBy = res.read_by || {};
     clearMessagesPane();
     let maxMsgId = 0;
     for (const ev of res.messages || []) {
@@ -695,11 +744,12 @@
       }
       if (ev.type === "chat") {
         const mine = ev.sender.toLowerCase() === state.user.toLowerCase();
-        appendChatBubble(ev.sender, ev.role, ev.body, mine, false);
+        appendChatBubble(ev.sender, ev.role, ev.body, mine, false, ev.id);
       } else if (ev.type === "system") {
         appendSystemPill(ev.text || "", ev.event === "leave" || ev.event === "mod", false);
       }
     }
+    renderSeenIndicator();
     el.msgList.scrollTop = el.msgList.scrollHeight;
     await markRoomRead(resolvedRoom, maxMsgId);
     await refreshRooms();
@@ -918,6 +968,7 @@
     el.newSheet.classList.toggle("hidden", name !== "new");
     el.groupInfoSheet.classList.toggle("hidden", name !== "group");
     el.personSheet.classList.toggle("hidden", name !== "person");
+    el.bannedSheet.classList.toggle("hidden", name !== "banned");
     if (name === "person") {
       dockPersonActionsCard();
       el.personActionsCard.classList.remove("hidden");
@@ -939,6 +990,7 @@
     el.newSheet.classList.add("hidden");
     el.groupInfoSheet.classList.add("hidden");
     el.personSheet.classList.add("hidden");
+    el.bannedSheet.classList.add("hidden");
     if (was === "person") {
       dockPersonActionsCard();
     }
@@ -975,7 +1027,7 @@
     const currentVal = el.modUserSelect.value;
     el.modUserSelect.textContent = "";
     const nowServer = Date.now() / 1000 + state.serverOffset;
-    const usersOnly = state.accounts.filter((a) => a.role === "user");
+    const usersOnly = state.accounts.filter((a) => a.role === "user" && !a.banned);
     if (!usersOnly.length) {
       const opt = document.createElement("option");
       opt.value = "";
@@ -989,7 +1041,6 @@
       const flags = [];
       flags.push(acct.online ? "online" : "offline");
       if (acct.suspended_until > nowServer) flags.push("suspended");
-      if (acct.banned) flags.push("banned");
       opt.textContent = `${acct.username} (${flags.join(", ")})`;
       el.modUserSelect.appendChild(opt);
     }
@@ -1062,13 +1113,82 @@
     }
   }
 
+  function renderBannedSheet() {
+    const bannedAll = state.accounts.filter(
+      (a) => a.role !== "admin" && a.banned && a.username.toLowerCase() !== state.user.toLowerCase()
+    );
+    const q = (el.bannedSearchInput.value || "").trim().toLowerCase();
+    const filtered = q
+      ? bannedAll.filter((a) => a.username.toLowerCase().includes(q))
+      : bannedAll;
+    el.bannedList.textContent = "";
+    if (!bannedAll.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No banned members";
+      el.bannedList.appendChild(empty);
+      return;
+    }
+    if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No matching banned members";
+      el.bannedList.appendChild(empty);
+      return;
+    }
+    for (const acct of filtered) {
+      const row = document.createElement("div");
+      row.className = "person-row";
+      const avWrap = document.createElement("div");
+      avWrap.className = "av-wrap";
+      const av = document.createElement("span");
+      av.className = "av";
+      av.textContent = acct.username.slice(0, 1).toUpperCase();
+      avWrap.appendChild(av);
+
+      const meta = document.createElement("div");
+      meta.className = "person-meta";
+      const nameEl = document.createElement("div");
+      nameEl.className = "person-name";
+      nameEl.textContent = acct.username;
+      const badges = document.createElement("div");
+      badges.className = "badge-row";
+      badges.appendChild(makeBadge("Banned", "warn"));
+      meta.appendChild(nameEl);
+      meta.appendChild(badges);
+
+      const unbanBtn = document.createElement("button");
+      unbanBtn.type = "button";
+      unbanBtn.className = "btn-secondary btn-compact";
+      unbanBtn.textContent = "Unban";
+      unbanBtn.addEventListener("click", async () => {
+        const res = await api("/api/mod", { sid: state.sid, action: "unban", target: acct.username });
+        setStatus(el.bannedStatus, res.message || "", res.ok ? "ok" : "err");
+        await refreshAccounts();
+        await refreshRooms();
+      });
+
+      row.appendChild(avWrap);
+      row.appendChild(meta);
+      row.appendChild(unbanBtn);
+      el.bannedList.appendChild(row);
+    }
+  }
+
   function renderConsolePeople() {
     dockPersonActionsCard();
     const nowServer = Date.now() / 1000 + state.serverOffset;
-    const candidates = state.accounts.filter(
+    const nonAdmins = state.accounts.filter(
       (a) => a.role !== "admin" && a.username.toLowerCase() !== state.user.toLowerCase()
     );
+    const candidates = nonAdmins.filter((a) => !a.banned);
+    const bannedCount = nonAdmins.length - candidates.length;
+    el.openBannedBtn.textContent = `Banned (${bannedCount})`;
     el.peopleCountBadge.textContent = `${candidates.length} ${candidates.length === 1 ? "account" : "accounts"}`;
+
+    if (state.activeSheet === "banned") {
+      renderBannedSheet();
+    }
 
     const q = (el.peopleSearchInput.value || "").trim().toLowerCase();
     const filtered = q
@@ -1115,13 +1235,14 @@
     el.selectedPersonTitle.textContent = selAcct.username;
     fillPersonBadges(el.selectedPersonBadges, selAcct, nowServer);
 
-    const isBanned = Boolean(selAcct.banned);
     const isSusp = selAcct.suspended_until > nowServer;
     const isMuted = selAcct.muted_until > nowServer;
     const isMod = selAcct.role === "moderator";
 
-    el.adminDurWrap.classList.toggle("hidden", isBanned);
-    el.adminModButtons.classList.toggle("hidden", isBanned);
+    el.adminDurWrap.classList.remove("hidden");
+    el.adminModButtons.classList.remove("hidden");
+
+    el.actKickBtn.disabled = !selAcct.online;
 
     el.actSuspendBtn.textContent = isSusp ? "Unsuspend" : "Suspend";
     el.actSuspendBtn.dataset.action = isSusp ? "unsuspend" : "suspend";
@@ -1132,9 +1253,9 @@
     el.actRoleBtn.textContent = isMod ? "Remove mod" : "Give mod";
     el.actRoleBtn.dataset.newRole = isMod ? "user" : "moderator";
 
-    el.actBanBtn.textContent = isBanned ? "Unban" : "Ban";
-    el.actBanBtn.dataset.action = isBanned ? "unban" : "ban";
-    el.actBanBtn.className = isBanned ? "btn-secondary" : "btn-danger";
+    el.actBanBtn.textContent = "Ban";
+    el.actBanBtn.dataset.action = "ban";
+    el.actBanBtn.className = "btn-danger";
   }
 
   function applyRoleUI() {
@@ -1324,6 +1445,7 @@
     state.rooms = [];
     state.dms = [];
     state.groups = [];
+    state.roomReadBy = {};
     state.allLogs = [];
     state.selectedPerson = "";
     state.pendingBanTarget = "";
@@ -1371,12 +1493,19 @@
             (isDesktop() || state.inConversation);
           if (viewingRoom) {
             const mine = ev.sender.toLowerCase() === state.user.toLowerCase();
-            appendChatBubble(ev.sender, ev.role, ev.body, mine, true);
+            appendChatBubble(ev.sender, ev.role, ev.body, mine, true, ev.id);
+            renderSeenIndicator();
             if (!mine && ev.id) {
               markRoomRead(evRoom, ev.id);
             }
           }
           needRoomsRefresh = true;
+        } else if (ev.type === "read_receipt") {
+          if (ev.room === state.activeRoom && ev.user) {
+            const prevR = Number(state.roomReadBy[ev.user] || 0);
+            state.roomReadBy[ev.user] = Math.max(prevR, Number(ev.last_read_id || 0));
+            renderSeenIndicator();
+          }
         } else if (ev.type === "system") {
           const evRoom = ev.room || "lab";
           const viewingRoom =
@@ -1443,6 +1572,7 @@
     state.activeView = targetView;
     state.activeRoom = targetRoom;
     state.inConversation = targetInChat;
+    state.roomReadBy = {};
     state.allLogs = (sessionData.log_history || []).slice(-250);
 
     saveStoredSession(state.sid, state.activeRoom, state.activeView, state.inConversation);
@@ -1593,6 +1723,13 @@
   });
   el.groupInfoCloseBtn.addEventListener("click", () => closeSheet(false));
   el.personCloseBtn.addEventListener("click", () => closeSheet(false));
+  el.openBannedBtn.addEventListener("click", () => {
+    setStatus(el.bannedStatus, "", "muted");
+    renderBannedSheet();
+    openSheet("banned", true);
+  });
+  el.bannedCloseBtn.addEventListener("click", () => closeSheet(false));
+  el.bannedSearchInput.addEventListener("input", renderBannedSheet);
 
   el.sheetBackdrop.addEventListener("click", (e) => {
     if (e.target === el.sheetBackdrop) {
@@ -1693,6 +1830,17 @@
     }
   });
 
+  el.modKickBtn.addEventListener("click", async () => {
+    const target = el.modUserSelect.value;
+    if (!target) {
+      setStatus(el.modStatus, "Select a user first.", "err");
+      return;
+    }
+    const res = await api("/api/mod", { sid: state.sid, action: "kick", target });
+    setStatus(el.modStatus, res.message, res.ok ? "ok" : "err");
+    refreshAccounts();
+  });
+
   el.modSuspendBtn.addEventListener("click", async () => {
     const target = el.modUserSelect.value;
     if (!target) {
@@ -1787,9 +1935,16 @@
     setStatus(el.adminActionStatus, res.message, res.ok ? "ok" : "err");
     el.banConfirmBox.classList.add("hidden");
     state.pendingBanTarget = "";
-    refreshAccounts();
+    await refreshAccounts();
+    if (action === "ban" && res.ok) {
+      await refreshRooms();
+      if (state.activeSheet === "person") {
+        closeSheet(false);
+      }
+    }
   }
 
+  el.actKickBtn.addEventListener("click", () => runAdminMod("kick"));
   el.actSuspendBtn.addEventListener("click", () => runAdminMod(el.actSuspendBtn.dataset.action || "suspend"));
   el.actMuteBtn.addEventListener("click", () => runAdminMod(el.actMuteBtn.dataset.action || "mute"));
   el.actRoleBtn.addEventListener("click", () => runAdminMod("set_role", el.actRoleBtn.dataset.newRole || "moderator"));

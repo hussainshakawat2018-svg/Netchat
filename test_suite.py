@@ -512,6 +512,18 @@ def test_auth_moderation_and_protocols() -> None:
             assert http_get_raw(f"/api/room/messages?sid={sid3}&room={dm_id}")[0] == 403
             assert http_post_raw("/api/chat", {"sid": sid3, "text": "Snooping", "room": dm_id})[0] == 403
 
+            assert http_post_raw("/api/room/read", {"sid": sid2, "room": dm_id})[0] == 200
+            p1_receipt = json.loads(http_get(f"/api/poll?sid={wsid}")[1])["events"]
+            assert any(
+                e.get("type") == "read_receipt" and e.get("room") == dm_id and e.get("user") == "user2" and e.get("last_read_id", 0) > 0
+                for e in p1_receipt
+            )
+            dm_hist_chk = json.loads(http_get_raw(f"/api/room/messages?sid={wsid}&room={dm_id}")[2])
+            assert dm_hist_chk["read_by"].get("user2", 0) >= dm_hist_chk["messages"][-1]["id"]
+
+            dm_23_id = "dm:user2:user3"
+            assert http_post_raw("/api/chat", {"sid": sid2, "text": "Restart DM ok", "room": dm_23_id})[0] == 200
+
             grp_create = http_post_raw("/api/groups", {"sid": wsid, "name": "Lab Study", "members": ["user2"]})
             assert grp_create[0] == 200 and grp_create[1]["ok"] is True
             gid = grp_create[1]["group"]["id"]
@@ -563,8 +575,32 @@ def test_auth_moderation_and_protocols() -> None:
             assert http_post_raw("/api/chat", {"sid": wsid, "text": "Muted Group", "room": gid})[0] == 403
             assert http_post("/api/mod", {"sid": asid, "action": "unmute", "target": "webuser"})["ok"] is True
 
+            assert http_post("/api/mod", {"sid": asid, "action": "kick", "target": "user2"})["ok"] is True
+            kicked_u2_ev = json.loads(http_get(f"/api/poll?sid={sid2}")[1])["events"]
+            assert any(ev.get("type") == "kicked" for ev in kicked_u2_ev)
+            relog_u2 = http_post("/api/login", {"user": "user2", "password": "u2pass"})
+            assert relog_u2["ok"] is True and relog_u2["sid"]
+            sid2 = relog_u2["sid"]
+
+            c_mod.send_tcp({"type": "mod_action", "action": "kick", "target": "admin"})
+            mod_kick_admin = [m for m in c_mod.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert mod_kick_admin["ok"] is False
+
+            c_mod.send_tcp({"type": "mod_action", "action": "kick", "target": "user2"})
+            mod_kick_u2 = [m for m in c_mod.recv_tcp_until(lambda _a, m: m.get("type") == "mod_result") if m.get("type") == "mod_result"][-1]
+            assert mod_kick_u2["ok"] is True
+            assert any(ev.get("type") == "kicked" for ev in json.loads(http_get(f"/api/poll?sid={sid2}")[1])["events"])
+            sid2 = http_post("/api/login", {"user": "user2", "password": "u2pass"})["sid"]
+
             ban_web_res = http_post("/api/mod", {"sid": asid, "action": "ban", "target": "webuser"})
             assert ban_web_res["ok"] is True
+
+            rooms_u2_after_ban = json.loads(http_get(f"/api/rooms?sid={sid2}")[1])
+            assert not any(u["username"] == "webuser" for u in rooms_u2_after_ban["users"])
+            assert not any(r["id"] == dm_id for r in rooms_u2_after_ban["rooms"])
+            assert http_get_raw(f"/api/room/messages?sid={sid2}&room={dm_id}")[0] == 403
+            admin_accts_after_ban = json.loads(http_get(f"/api/accounts?sid={asid}")[1])["accounts"]
+            assert any(a["username"] == "webuser" and a["banned"] is True for a in admin_accts_after_ban)
 
             _, poll_after_ban_raw = http_get(f"/api/poll?sid={wsid}")
             poll_after_ban = json.loads(poll_after_ban_raw)
@@ -596,18 +632,20 @@ def test_auth_moderation_and_protocols() -> None:
             except urllib.error.HTTPError as err2:
                 assert err2.code == 401
 
-            with urllib.request.urlopen(b2 + f"/api/room/messages?sid={sid2}&room={dm_id}", timeout=3.0) as r_dm:
+            with urllib.request.urlopen(b2 + f"/api/room/messages?sid={sid2}&room={dm_23_id}", timeout=3.0) as r_dm:
                 dm_hist2 = json.loads(r_dm.read().decode("utf-8"))["messages"]
-                assert any(m.get("body") == "Secret DM text" and m.get("id", 0) > 0 and m.get("at", 0) > 0 for m in dm_hist2)
+                assert any(m.get("body") == "Restart DM ok" and m.get("id", 0) > 0 and m.get("at", 0) > 0 for m in dm_hist2)
 
             with urllib.request.urlopen(b2 + f"/api/room/messages?sid={sid2}&room={gid}", timeout=3.0) as r_grp:
                 grp_hist2 = json.loads(r_grp.read().decode("utf-8"))["messages"]
                 assert any(m.get("body") == "Group hello" for m in grp_hist2)
 
             with urllib.request.urlopen(b2 + f"/api/rooms?sid={sid2}", timeout=3.0) as r_rooms2:
-                rooms2 = json.loads(r_rooms2.read().decode("utf-8"))["rooms"]
+                rooms2_body = json.loads(r_rooms2.read().decode("utf-8"))
+                rooms2 = rooms2_body["rooms"]
+                assert not any(u["username"] == "webuser" for u in rooms2_body["users"])
                 assert [r for r in rooms2 if r["id"] == "lab"][0]["unread"] > 0
-                assert [r for r in rooms2 if r["id"] == dm_id][0]["last_message"]["text"] == "Secret DM text"
+                assert [r for r in rooms2 if r["id"] == dm_23_id][0]["last_message"]["text"] == "Restart DM ok"
 
             try:
                 urllib.request.urlopen(b2 + f"/api/room/messages?sid={sid3}&room={gid}", timeout=3.0)
